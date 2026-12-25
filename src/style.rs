@@ -1,5 +1,247 @@
 use crate::config::{Config, ThemeMode};
 
+/// Resolved pixel dimensions after applying responsive screen-width fitting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveLayout {
+    pub icon_size: i32,
+    pub padding_x: i32,
+    pub padding_y: i32,
+    pub item_spacing: i32,
+    pub outer_padding_x: i32,
+    pub btn_padding: i32,
+    pub sep_margin_x: i32,
+    pub corner_radius: i32,
+    pub app_btn_content: i32,
+    pub action_btn_size: i32,
+    pub action_icon_size: i32,
+    pub trigger_width: i32,
+    pub handle_width: i32,
+    pub handle_height: i32,
+    pub apps_max_width: i32,
+    pub is_compact: bool,
+}
+
+impl EffectiveLayout {
+    pub fn app_btn_outer(&self) -> i32 {
+        self.app_btn_content + self.btn_padding * 2
+    }
+
+    pub fn action_btn_outer(&self) -> i32 {
+        // 1px border on left and right
+        self.action_btn_size + 2
+    }
+
+    pub fn chrome_width(&self) -> i32 {
+        // outer padding (L+R) + pill padding (L+R) + pill 1px border (L+R)
+        self.outer_padding_x * 2 + self.padding_x * 2 + 2
+    }
+
+    pub fn sep_width(&self, has_sep: bool) -> i32 {
+        if has_sep {
+            // 1px separator + horizontal margins + pill spacing on both sides
+            1 + self.sep_margin_x * 2 + self.item_spacing * 2
+        } else {
+            0
+        }
+    }
+
+    pub fn actions_width(&self, action_count: i32) -> i32 {
+        if action_count <= 0 {
+            return 0;
+        }
+        let gap = self.item_spacing.max(4);
+        let margin_left = if self.is_compact { 0 } else { 2 };
+        margin_left + action_count * self.action_btn_outer() + (action_count - 1) * gap
+    }
+
+    pub fn estimated_total_width(&self, app_count: usize, action_count: i32, has_sep: bool) -> i32 {
+        let apps_w = if app_count == 0 {
+            0
+        } else {
+            let n = app_count as i32;
+            n * self.app_btn_outer() + (n - 1) * self.item_spacing
+        };
+        self.chrome_width() + apps_w + self.sep_width(has_sep) + self.actions_width(action_count)
+    }
+}
+
+/// Computes effective layout dimensions that respect `config.max_width` and `available_width`.
+/// On narrow displays (such as phones like iPhone 7 at 375px logical width), chrome and icon
+/// sizes tighten automatically and `apps_max_width` caps the scrollable apps strip so the dock
+/// never overflows the screen edge.
+pub fn compute_layout(
+    config: &Config,
+    available_width: Option<i32>,
+    app_count: usize,
+) -> EffectiveLayout {
+    let max_width = match (config.fit_to_screen, available_width, config.max_width) {
+        (true, Some(avail), Some(cfg_max)) => Some(avail.min(cfg_max).max(160)),
+        (true, Some(avail), None) => Some(avail.max(160)),
+        (_, _, Some(cfg_max)) => Some(cfg_max.max(160)),
+        (_, _, None) => None,
+    };
+
+    let action_count = i32::from(config.show_back_button) + i32::from(config.show_close_button);
+    let has_sep = action_count > 0 && (app_count > 0 || config.show_unpinned_running);
+
+    let mut icon_size = config.icon_size;
+    let mut padding_x = config.padding_x;
+    let mut padding_y = config.padding_y;
+    let mut item_spacing = config.item_spacing;
+    let mut outer_padding_x = config.outer_padding_x;
+    let mut btn_padding = if icon_size <= 36 { 3 } else { 4 };
+    let mut sep_margin_x = if icon_size <= 36 { 3 } else { 4 };
+    let mut touch_target = if config.touch_mode {
+        config.touch_min_target
+    } else {
+        0
+    };
+    let mut corner_radius = config.corner_radius;
+    let mut is_compact = false;
+
+    let build_candidate = |icon_size: i32,
+                           padding_x: i32,
+                           padding_y: i32,
+                           item_spacing: i32,
+                           outer_padding_x: i32,
+                           btn_padding: i32,
+                           sep_margin_x: i32,
+                           touch_target: i32,
+                           corner_radius: i32,
+                           is_compact: bool|
+     -> EffectiveLayout {
+        let app_min_from_touch = (touch_target - btn_padding * 2).max(icon_size);
+        let app_btn_content = if touch_target > 0 {
+            app_min_from_touch
+        } else {
+            icon_size
+        };
+        let base_action = (icon_size - 4).clamp(28, 56);
+        let action_btn_size = if touch_target > 0 {
+            base_action.max(touch_target)
+        } else {
+            base_action
+        };
+        let action_icon_size = (icon_size / 2).clamp(14, 28);
+        let trigger_cap = max_width
+            .map(|mw| (mw - outer_padding_x * 2).max(64))
+            .unwrap_or(config.auto_hide_trigger_width);
+        let trigger_width = config.auto_hide_trigger_width.min(trigger_cap);
+        let handle_width = (trigger_width / 2).clamp(48, 180);
+        let handle_height = (config.auto_hide_trigger_height / 2).clamp(4, 6);
+
+        EffectiveLayout {
+            icon_size,
+            padding_x,
+            padding_y,
+            item_spacing,
+            outer_padding_x,
+            btn_padding,
+            sep_margin_x,
+            corner_radius,
+            app_btn_content,
+            action_btn_size,
+            action_icon_size,
+            trigger_width,
+            handle_width,
+            handle_height,
+            apps_max_width: 4096,
+            is_compact,
+        }
+    };
+
+    let mut layout = build_candidate(
+        icon_size,
+        padding_x,
+        padding_y,
+        item_spacing,
+        outer_padding_x,
+        btn_padding,
+        sep_margin_x,
+        touch_target,
+        corner_radius,
+        is_compact,
+    );
+
+    if let Some(max_w) = max_width {
+        if layout.estimated_total_width(app_count, action_count, has_sep) > max_w {
+            is_compact = true;
+            outer_padding_x = outer_padding_x.min(6);
+            padding_x = padding_x.min(8);
+            padding_y = padding_y.min(7);
+            item_spacing = item_spacing.min(4);
+            btn_padding = btn_padding.min(2);
+            sep_margin_x = sep_margin_x.min(2);
+            corner_radius = corner_radius.min(20);
+            layout = build_candidate(
+                icon_size,
+                padding_x,
+                padding_y,
+                item_spacing,
+                outer_padding_x,
+                btn_padding,
+                sep_margin_x,
+                touch_target,
+                corner_radius,
+                is_compact,
+            );
+        }
+
+        if layout.estimated_total_width(app_count, action_count, has_sep) > max_w {
+            outer_padding_x = outer_padding_x.min(4);
+            padding_x = padding_x.min(6);
+            padding_y = padding_y.min(6);
+            item_spacing = item_spacing.min(3);
+            btn_padding = 2;
+            sep_margin_x = 1;
+            corner_radius = corner_radius.min(18);
+            layout = build_candidate(
+                icon_size,
+                padding_x,
+                padding_y,
+                item_spacing,
+                outer_padding_x,
+                btn_padding,
+                sep_margin_x,
+                touch_target,
+                corner_radius,
+                is_compact,
+            );
+        }
+
+        // Progressively scale icons (and touch targets down to a phone-usable floor) until it fits.
+        while layout.estimated_total_width(app_count, action_count, has_sep) > max_w
+            && (icon_size > 24 || touch_target > 30)
+        {
+            if icon_size > 24 {
+                icon_size = (icon_size - 2).max(24);
+            }
+            if touch_target > 30 {
+                touch_target = (touch_target - 2).max(30);
+            }
+            layout = build_candidate(
+                icon_size,
+                padding_x,
+                padding_y,
+                item_spacing,
+                outer_padding_x,
+                btn_padding,
+                sep_margin_x,
+                touch_target,
+                corner_radius,
+                is_compact,
+            );
+        }
+
+        // Cap the scrollable app strip so even 10+ pinned apps on a 250px screen never overflow.
+        let fixed =
+            layout.chrome_width() + layout.sep_width(has_sep) + layout.actions_width(action_count);
+        layout.apps_max_width = (max_w - fixed).max(layout.app_btn_outer());
+    }
+
+    layout
+}
+
 pub fn resolve_is_dark(config: &Config, prefer_dark: bool) -> bool {
     match config.theme {
         ThemeMode::Dark => true,
@@ -14,7 +256,7 @@ pub fn resolve_is_dark(config: &Config, prefer_dark: bool) -> bool {
     }
 }
 
-pub fn generate_css(config: &Config, is_dark: bool) -> String {
+pub fn generate_css(config: &Config, is_dark: bool, layout: &EffectiveLayout) -> String {
     let opacity = config.opacity.clamp(0.1, 1.0);
     let custom_bg = config.parsed_bg_color().ok().flatten();
     let (pill_top, pill_bottom) = if let Some(bg) = custom_bg {
@@ -42,24 +284,15 @@ pub fn generate_css(config: &Config, is_dark: bool) -> String {
     };
 
     let dur = config.animation_duration_ms;
-    let base_app_btn = config.icon_size + 8;
-    let base_action_btn = (config.icon_size - 6).clamp(32, 60);
-    let app_btn_min = if config.touch_mode {
-        base_app_btn.max(config.touch_min_target)
-    } else {
-        base_app_btn
-    };
-    let action_btn_size = if config.touch_mode {
-        base_action_btn.max(config.touch_min_target)
-    } else {
-        base_action_btn
-    };
     let menu_min_height = if config.touch_mode { 40 } else { 28 };
-    let handle_width = (config.auto_hide_trigger_width / 2).clamp(72, 180);
-    let handle_height = (config.auto_hide_trigger_height / 2).clamp(4, 6);
-    let radius = config.corner_radius;
-    let px = config.padding_x;
-    let py = config.padding_y;
+    let hover_transform = if layout.is_compact {
+        "translateY(-2px) scale(1.06)"
+    } else {
+        "translateY(-4px) scale(1.12)"
+    };
+    let outer_top = if layout.is_compact { 10 } else { 16 };
+    let actions_margin_left = if layout.is_compact { 0 } else { 2 };
+    let actions_margin_bottom = if layout.is_compact { 4 } else { 6 };
 
     let palette = if is_dark {
         Palette {
@@ -126,7 +359,7 @@ window.idock-window.background {{
 }}
 
 .idock-outer {{
-    padding: 16px 24px {margin_bottom}px 24px;
+    padding: {outer_top}px {outer_px}px {margin_bottom}px {outer_px}px;
     background: transparent;
 }}
 
@@ -141,6 +374,19 @@ window.idock-window.background {{
     padding: {py}px {px}px;
 }}
 
+scrolledwindow.idock-apps-scroll,
+scrolledwindow.idock-apps-scroll > viewport {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}}
+
+scrolledwindow.idock-apps-scroll scrollbar {{
+    opacity: 0;
+    min-width: 0;
+    min-height: 0;
+}}
+
 .idock-app-slot {{
     padding: 0;
     margin: 0;
@@ -150,9 +396,9 @@ button.idock-app-btn {{
     background: transparent;
     background-image: none;
     border: none;
-    border-radius: 16px;
+    border-radius: 14px;
     box-shadow: none;
-    padding: 6px;
+    padding: {btn_pad}px;
     min-width: {btn_min}px;
     min-height: {btn_min}px;
     transition:
@@ -162,7 +408,7 @@ button.idock-app-btn {{
 
 button.idock-app-btn:hover {{
     background-color: {item_hover};
-    transform: translateY(-4px) scale(1.12);
+    transform: {hover_transform};
 }}
 
 button.idock-app-btn:active {{
@@ -190,7 +436,7 @@ button.idock-app-btn.focused {{
 }}
 
 .idock-dot.focused {{
-    min-width: 14px;
+    min-width: 12px;
     background-color: {dot_focused};
 }}
 
@@ -202,13 +448,13 @@ button.idock-app-btn.focused {{
 .idock-separator {{
     background-color: {divider};
     min-width: 1px;
-    margin: 8px 6px 10px 6px;
+    margin: 6px {sep_mx}px 8px {sep_mx}px;
     border-radius: 1px;
 }}
 
 .idock-actions-box {{
-    margin-left: 2px;
-    margin-bottom: 6px;
+    margin-left: {actions_ml}px;
+    margin-bottom: {actions_mb}px;
 }}
 
 button.idock-action-btn {{
@@ -312,24 +558,31 @@ tooltip.background {{
     padding: 4px 10px;
 }}
 "#,
+        outer_top = outer_top,
+        outer_px = layout.outer_padding_x,
         margin_bottom = config.margin_bottom,
         pill_top = pill_top,
         pill_bottom = pill_bottom,
-        radius = radius,
+        radius = layout.corner_radius,
         pill_border = palette.pill_border,
         pill_inset = palette.pill_inset,
         pill_shadow = palette.pill_shadow,
-        py = py,
-        px = px,
-        btn_min = app_btn_min,
+        py = layout.padding_y,
+        px = layout.padding_x,
+        btn_pad = layout.btn_padding,
+        btn_min = layout.app_btn_content,
         dur = dur,
+        hover_transform = hover_transform,
         item_hover = palette.item_hover,
         item_focused = palette.item_focused,
         dot_running = palette.dot_running,
         dot_focused = palette.dot_focused,
         dot_urgent = palette.dot_urgent,
+        sep_mx = layout.sep_margin_x,
         divider = palette.divider,
-        btn_size = action_btn_size,
+        actions_ml = actions_margin_left,
+        actions_mb = actions_margin_bottom,
+        btn_size = layout.action_btn_size,
         action_bg = palette.action_bg,
         action_border = palette.action_border,
         action_fg = palette.action_fg,
@@ -337,11 +590,12 @@ tooltip.background {{
         close_hover_bg = palette.close_hover_bg,
         close_hover_fg = palette.close_hover_fg,
         disabled_fg = palette.disabled_fg,
-        trigger_width = config.auto_hide_trigger_width,
+        trigger_width = layout.trigger_width,
         trigger_height = config.auto_hide_trigger_height,
-        handle_width = handle_width,
-        handle_hover_width = (handle_width + 24).min(config.auto_hide_trigger_width - 12),
-        handle_height = handle_height,
+        handle_width = layout.handle_width,
+        handle_hover_width =
+            (layout.handle_width + 20).min((layout.trigger_width - 8).max(layout.handle_width)),
+        handle_height = layout.handle_height,
         handle_bg = palette.handle_bg,
         handle_border = palette.handle_border,
         menu_min_height = menu_min_height,
@@ -382,13 +636,51 @@ mod tests {
     #[test]
     fn generates_dark_and_light_css() {
         let cfg = Config::default();
-        let dark = generate_css(&cfg, true);
-        let light = generate_css(&cfg, false);
+        let layout = compute_layout(&cfg, None, cfg.pinned.len());
+        let dark = generate_css(&cfg, true, &layout);
+        let light = generate_css(&cfg, false, &layout);
         assert!(dark.contains(".idock-pill"));
         assert!(dark.contains(".idock-close-btn:hover"));
         assert!(dark.contains(".idock-reveal-handle"));
+        assert!(dark.contains(".idock-apps-scroll"));
         assert!(light.contains("rgba(252, 252, 255"));
         assert_ne!(dark, light);
+    }
+
+    #[test]
+    fn fits_iphone_7_portrait_375px_and_caps_many_icons() {
+        let cfg = Config::default();
+        let layout = compute_layout(&cfg, Some(375), 4);
+        assert!(layout.is_compact);
+        assert!(
+            layout.estimated_total_width(4, 2, true) <= 375,
+            "expected <= 375px, got {}px (icon_size={}, touch_action={})",
+            layout.estimated_total_width(4, 2, true),
+            layout.icon_size,
+            layout.action_btn_size
+        );
+        assert!(layout.trigger_width <= 375);
+
+        // Even with 10 pinned apps on a 250px screen (iPhone 7 at scale 3), scroll cap fits.
+        let tiny = compute_layout(&cfg, Some(250), 10);
+        let capped_total = tiny.chrome_width()
+            + tiny.apps_max_width
+            + tiny.sep_width(true)
+            + tiny.actions_width(2);
+        assert!(
+            capped_total <= 250,
+            "expected capped dock <= 250px, got {capped_total}px"
+        );
+        assert!(tiny.trigger_width <= 250);
+    }
+
+    #[test]
+    fn preserves_desktop_sizing_when_wide_monitor() {
+        let cfg = Config::default();
+        let layout = compute_layout(&cfg, Some(1920), 4);
+        assert!(!layout.is_compact);
+        assert_eq!(layout.icon_size, 48);
+        assert_eq!(layout.outer_padding_x, 16);
     }
 
     #[test]
@@ -398,13 +690,14 @@ mod tests {
             theme: ThemeMode::Auto,
             ..Default::default()
         };
+        let layout = compute_layout(&light_cfg, None, light_cfg.pinned.len());
         assert!(!resolve_is_dark(&light_cfg, true));
-        let light_css = generate_css(&light_cfg, false);
+        let light_css = generate_css(&light_cfg, false, &layout);
         assert!(light_css.contains("background-image: linear-gradient(180deg, rgba(246, 246, 251"));
 
         light_cfg.bg_color = Some("rgba(16, 24, 40, 0.85)".into());
         assert!(resolve_is_dark(&light_cfg, false));
-        let dark_css = generate_css(&light_cfg, true);
+        let dark_css = generate_css(&light_cfg, true, &layout);
         assert!(dark_css.contains("0.91"));
         assert!(dark_css.contains("0.81"));
     }
@@ -417,7 +710,8 @@ mod tests {
             touch_min_target: 56,
             ..Default::default()
         };
-        let css = generate_css(&cfg, true);
+        let layout = compute_layout(&cfg, None, cfg.pinned.len());
+        let css = generate_css(&cfg, true, &layout);
         assert!(css.contains("min-width: 56px;"));
         assert!(css.contains("min-height: 40px;"));
     }

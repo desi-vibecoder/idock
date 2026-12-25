@@ -138,7 +138,7 @@ fn parse_u8_channel(s: &str, raw: &str) -> Result<u8, String> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// Icon width/height in logical pixels (24..=128).
+    /// Icon width/height in logical pixels (20..=128).
     pub icon_size: i32,
     /// Horizontal padding inside the floating dock pill.
     pub padding_x: i32,
@@ -146,8 +146,14 @@ pub struct Config {
     pub padding_y: i32,
     /// Spacing between dock items.
     pub item_spacing: i32,
+    /// Gap between the left/right screen edges and the floating dock pill.
+    pub outer_padding_x: i32,
     /// Gap between the bottom screen edge and the floating dock pill.
     pub margin_bottom: i32,
+    /// Optional explicit maximum dock width in logical pixels (160..=4096).
+    pub max_width: Option<i32>,
+    /// Automatically scale down padding, icons, and spacing to fit the target display width.
+    pub fit_to_screen: bool,
     /// Corner radius of the dock pill.
     pub corner_radius: i32,
     /// Custom background color (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`).
@@ -178,7 +184,7 @@ pub struct Config {
     pub auto_hide_keep_visible_when_empty: bool,
     /// Enable touchscreen optimizations (larger hit targets, long-press menus, swipe gestures).
     pub touch_mode: bool,
-    /// Minimum clickable/tappable button dimension in logical pixels when `touch_mode = true` (36..=96).
+    /// Minimum clickable/tappable button dimension in logical pixels when `touch_mode = true` (28..=96).
     pub touch_min_target: i32,
     /// Long-press duration in milliseconds to open an app's context menu on touch (200..=2000).
     pub long_press_ms: u32,
@@ -277,7 +283,10 @@ impl Default for Config {
             padding_x: 14,
             padding_y: 10,
             item_spacing: 8,
+            outer_padding_x: 16,
             margin_bottom: 12,
+            max_width: None,
+            fit_to_screen: true,
             corner_radius: 26,
             bg_color: None,
             opacity: 0.72,
@@ -409,9 +418,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !(24..=128).contains(&self.icon_size) {
+        if !(20..=128).contains(&self.icon_size) {
             return Err(format!(
-                "icon_size must be between 24 and 128, got {}",
+                "icon_size must be between 20 and 128, got {}",
                 self.icon_size
             ));
         }
@@ -433,11 +442,24 @@ impl Config {
                 self.item_spacing
             ));
         }
+        if !(0..=64).contains(&self.outer_padding_x) {
+            return Err(format!(
+                "outer_padding_x must be between 0 and 64, got {}",
+                self.outer_padding_x
+            ));
+        }
         if !(0..=256).contains(&self.margin_bottom) {
             return Err(format!(
                 "margin_bottom must be between 0 and 256, got {}",
                 self.margin_bottom
             ));
+        }
+        if let Some(max_w) = self.max_width {
+            if !(160..=4096).contains(&max_w) {
+                return Err(format!(
+                    "max_width must be between 160 and 4096, got {max_w}"
+                ));
+            }
         }
         if !(0..=64).contains(&self.corner_radius) {
             return Err(format!(
@@ -470,9 +492,9 @@ impl Config {
                 self.auto_hide_trigger_width
             ));
         }
-        if !(36..=96).contains(&self.touch_min_target) {
+        if !(28..=96).contains(&self.touch_min_target) {
             return Err(format!(
-                "touch_min_target must be between 36 and 96, got {}",
+                "touch_min_target must be between 28 and 96, got {}",
                 self.touch_min_target
             ));
         }
@@ -519,11 +541,14 @@ impl Config {
 # iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
 
 # Layout & appearance
-icon_size = 48            # logical pixels (24..=128)
+icon_size = 48            # logical pixels (20..=128)
 padding_x = 14
 padding_y = 10
 item_spacing = 8
+outer_padding_x = 16      # side gap between screen edge and dock pill
 margin_bottom = 12
+fit_to_screen = true      # auto-scale & enable horizontal scroll on narrow screens
+# max_width = 375         # optional explicit width cap in logical pixels (160..=4096)
 corner_radius = 26
 # bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
 opacity = 0.72            # applied when bg_color is unset or has no alpha
@@ -543,7 +568,7 @@ auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility
 touch_mode = true         # larger tap targets, long-press menus, swipe gestures
-touch_min_target = 48     # minimum button size in logical pixels (36..=96)
+touch_min_target = 48     # minimum button size in logical pixels (28..=96)
 long_press_ms = 450       # hold duration to open app menu on touchscreen
 
 # Visibility options
@@ -660,7 +685,9 @@ back_action = "alt-left"
         assert!(Config::from_toml_str("opacity = 1.5").is_err());
         assert!(Config::from_toml_str("auto_hide_trigger_height = 2").is_err());
         assert!(Config::from_toml_str("touch_min_target = 16").is_err());
+        assert!(Config::from_toml_str("max_width = 100").is_err());
         assert!(Config::from_toml_str("long_press_ms = 50").is_err());
+        assert!(Config::from_toml_str("icon_size = 20\ntouch_min_target = 28").is_ok());
     }
 
     #[test]

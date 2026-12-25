@@ -85,8 +85,13 @@ On first launch, `idock` writes a default configuration file to `~/.config/idock
 # Specify display (run `idock --list-monitors` inside niri)
 monitor = "eDP-1"
 
-# Icon size (logical pixels, 24..=128)
+# Icon size (logical pixels, 20..=128) & side gap
 icon_size = 52
+outer_padding_x = 16
+
+# Responsive fitting for narrow/phone screens (e.g. iPhone 7 at 375px logical width)
+fit_to_screen = true
+# max_width = 375         # optional explicit cap (160..=4096)
 
 # Background color (#RGB, #RRGGBB, #RRGGBBAA, rgb(...), rgba(...))
 bg_color = "#1e1e2e"
@@ -103,9 +108,11 @@ auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility
 touch_mode = true
-touch_min_target = 48     # 36..=96 px
+touch_min_target = 48     # 28..=96 px
 long_press_ms = 450       # hold duration for app menu
 ```
+
+On narrow displays (such as phones running OrchardLinux / Arch Linux ARM), `fit_to_screen = true` automatically tightens padding, scales icons and touch targets down, keeps the dock centered with explicit bottom-only anchoring, and enables kinetic horizontal touch scrolling for the pinned app strip if there are many icons.
 
 Note: When `auto_hide = true`, `exclusive_zone` is automatically disabled so tiled windows can occupy the full screen height underneath the auto-hiding dock.
 
@@ -147,7 +154,10 @@ niri msg windows
     --css <PATH>           Path to an extra CSS stylesheet override
 -m, --monitor <NAME>       Display connector or model substring (overrides config)
     --list-monitors        List connected displays from niri IPC and exit
-    --icon-size <PX>       Icon size in logical pixels, 24..=128 (overrides config)
+    --icon-size <PX>       Icon size in logical pixels, 20..=128 (overrides config)
+    --max-width <PX>       Max dock width in logical pixels, 160..=4096
+    --fit-to-screen        Auto-fit dock to target display width (overrides config)
+    --no-fit-to-screen     Disable automatic screen-width fitting
     --bg-color <COLOR>     Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
     --auto-hide            Enable auto-hide (overrides config)
     --no-auto-hide         Disable auto-hide (overrides config)

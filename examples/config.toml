@@ -2,11 +2,14 @@
 # iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
 
 # Layout & appearance
-icon_size = 48            # logical pixels (24..=128)
+icon_size = 48            # logical pixels (20..=128)
 padding_x = 14
 padding_y = 10
 item_spacing = 8
+outer_padding_x = 16      # side gap between screen edge and dock pill
 margin_bottom = 12
+fit_to_screen = true      # auto-scale & enable horizontal scroll on narrow screens
+# max_width = 375         # optional explicit width cap in logical pixels (160..=4096)
 corner_radius = 26
 # bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
 opacity = 0.72            # applied when bg_color is unset or has no alpha
@@ -26,7 +29,7 @@ auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility
 touch_mode = true         # larger tap targets, long-press menus, swipe gestures
-touch_min_target = 48     # minimum button size in logical pixels (36..=96)
+touch_min_target = 48     # minimum button size in logical pixels (28..=96)
 long_press_ms = 450       # hold duration to open app menu on touchscreen
 
 # Visibility options

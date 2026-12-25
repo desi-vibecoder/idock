@@ -20,9 +20,11 @@ struct CliArgs {
     css_path: Option<PathBuf>,
     monitor: Option<String>,
     icon_size: Option<i32>,
+    max_width: Option<i32>,
     bg_color: Option<String>,
     auto_hide: Option<bool>,
     touch_mode: Option<bool>,
+    fit_to_screen: Option<bool>,
     list_monitors: bool,
     print_default_config: bool,
     validate_config: bool,
@@ -45,6 +47,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-auto-hide" => parsed.auto_hide = Some(false),
             "--touch" => parsed.touch_mode = Some(true),
             "--no-touch" => parsed.touch_mode = Some(false),
+            "--fit-to-screen" => parsed.fit_to_screen = Some(true),
+            "--no-fit-to-screen" => parsed.fit_to_screen = Some(false),
             "-c" | "--config" => {
                 let value = args
                     .next()
@@ -68,9 +72,18 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| format!("missing pixel value for {arg}"))?;
                 let px: i32 = value.parse().map_err(|_| {
-                    format!("invalid --icon-size value '{value}': expected 24..=128")
+                    format!("invalid --icon-size value '{value}': expected 20..=128")
                 })?;
                 parsed.icon_size = Some(px);
+            }
+            "--max-width" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing pixel value for {arg}"))?;
+                let px: i32 = value.parse().map_err(|_| {
+                    format!("invalid --max-width value '{value}': expected 160..=4096")
+                })?;
+                parsed.max_width = Some(px);
             }
             "--bg-color" => {
                 let value = args
@@ -102,7 +115,10 @@ OPTIONS:
         --css <PATH>           Path to an extra CSS stylesheet override
     -m, --monitor <NAME>       Display connector or model substring (overrides config)
         --list-monitors        List connected displays from niri IPC and exit
-        --icon-size <PX>       Icon size in logical pixels, 24..=128 (overrides config)
+        --icon-size <PX>       Icon size in logical pixels, 20..=128 (overrides config)
+        --max-width <PX>       Max dock width in logical pixels, 160..=4096
+        --fit-to-screen        Auto-fit dock to target display width (overrides config)
+        --no-fit-to-screen     Disable automatic screen-width fitting
         --bg-color <COLOR>     Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
         --auto-hide            Enable auto-hide (overrides config)
         --no-auto-hide         Disable auto-hide (overrides config)
@@ -190,6 +206,12 @@ fn main() -> ExitCode {
     }
     if let Some(icon_size) = cli.icon_size {
         config.icon_size = icon_size;
+    }
+    if let Some(max_width) = cli.max_width {
+        config.max_width = Some(max_width);
+    }
+    if let Some(fit_to_screen) = cli.fit_to_screen {
+        config.fit_to_screen = fit_to_screen;
     }
     if let Some(bg_color) = cli.bg_color {
         config.bg_color = (!bg_color.trim().is_empty()).then_some(bg_color);

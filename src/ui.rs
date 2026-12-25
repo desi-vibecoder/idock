@@ -2,14 +2,14 @@ use crate::actions;
 use crate::config::{BackAction, Config, LayerMode, ThemeMode};
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
-use crate::style;
+use crate::style::{self, EffectiveLayout};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea,
     EventControllerMotion, GestureClick, GestureDrag, GestureLongPress, Image, Label, Orientation,
-    Popover, PositionType, Revealer, RevealerTransitionType, Settings,
+    PolicyType, Popover, PositionType, Revealer, RevealerTransitionType, ScrolledWindow, Settings,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -33,19 +33,52 @@ struct DockState {
     unpinned_signature: Vec<String>,
 }
 
+enum AppIconWidget {
+    Image(Image),
+    Vector(DrawingArea),
+}
+
+impl AppIconWidget {
+    fn widget(&self) -> &gtk4::Widget {
+        match self {
+            AppIconWidget::Image(img) => img.upcast_ref(),
+            AppIconWidget::Vector(area) => area.upcast_ref(),
+        }
+    }
+
+    fn set_size(&self, size: i32) {
+        match self {
+            AppIconWidget::Image(img) => img.set_pixel_size(size),
+            AppIconWidget::Vector(area) => {
+                area.set_content_width(size);
+                area.set_content_height(size);
+            }
+        }
+    }
+}
+
 struct AppSlotWidgets {
     app: ResolvedApp,
     button: Button,
     dot: GtkBox,
+    icon: AppIconWidget,
 }
 
 struct DockWidgets {
+    css_provider: CssProvider,
+    pill: GtkBox,
+    pinned_box: GtkBox,
     pinned_slots: Rc<RefCell<Vec<AppSlotWidgets>>>,
     unpinned_sep: GtkBox,
     unpinned_box: GtkBox,
     unpinned_slots: Rc<RefCell<Vec<AppSlotWidgets>>>,
+    apps_scroll: ScrolledWindow,
+    actions_box: GtkBox,
     back_button: Option<Button>,
+    back_icon: Option<DrawingArea>,
     close_button: Option<Button>,
+    close_icon: Option<DrawingArea>,
+    last_layout: RefCell<EffectiveLayout>,
 }
 
 struct AutoHideController {
@@ -191,7 +224,9 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
     let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
 
-    let css_provider = install_css(&config, custom_css_path.as_deref());
+    let initial_width = resolve_available_width(&config);
+    let initial_layout = style::compute_layout(&config, initial_width, pinned_apps.len());
+    let css_provider = install_css(&config, &initial_layout, custom_css_path.as_deref());
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -215,7 +250,11 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             LayerMode::Overlay => Layer::Overlay,
         };
         window.set_layer(layer);
+        // Anchor strictly bottom-center so compositors never pin one side edge.
         window.set_anchor(Edge::Bottom, true);
+        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Right, false);
+        window.set_anchor(Edge::Top, false);
         // Never steal keyboard focus so Close Active Window and Back act on the active app.
         window.set_keyboard_mode(KeyboardMode::None);
 
@@ -226,18 +265,6 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         }
 
         apply_configured_monitor(&window, config.monitor.as_deref(), true);
-
-        // Move the dock automatically when the configured monitor is hot-plugged.
-        if let (Some(monitor_spec), Some(display)) =
-            (config.monitor.clone(), gdk::Display::default())
-        {
-            let win_weak = window.downgrade();
-            display.monitors().connect_items_changed(move |_, _, _, _| {
-                if let Some(win) = win_weak.upgrade() {
-                    apply_configured_monitor(&win, Some(&monitor_spec), false);
-                }
-            });
-        }
     } else {
         eprintln!(
             "idock: note: compositor does not support wlr-layer-shell; opening as normal window"
@@ -274,7 +301,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     outer.set_halign(Align::Center);
     outer.set_valign(Align::End);
 
-    let pill = GtkBox::new(Orientation::Horizontal, config.item_spacing);
+    let pill = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
     pill.add_css_class("idock-pill");
     pill.set_valign(Align::End);
 
@@ -287,30 +314,55 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         unpinned_signature: Vec::new(),
     }));
 
-    // Left: pinned app icons
-    let pinned_box = GtkBox::new(Orientation::Horizontal, config.item_spacing);
+    // Left (scrollable on narrow screens): pinned apps + optional unpinned running apps
+    let apps_inner = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
+    apps_inner.set_valign(Align::Center);
+
+    let pinned_box = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
     pinned_box.set_valign(Align::Center);
     let mut pinned_slots = Vec::with_capacity(pinned_apps.len());
     for resolved in &pinned_apps {
-        let slot = create_app_slot(resolved, &config, &state, &auto_hide);
+        let slot = create_app_slot(
+            resolved,
+            &config,
+            initial_layout.icon_size,
+            &state,
+            &auto_hide,
+        );
         pinned_box.append(&slot.container);
         pinned_slots.push(AppSlotWidgets {
             app: resolved.clone(),
             button: slot.button,
             dot: slot.dot,
+            icon: slot.icon,
         });
     }
-    pill.append(&pinned_box);
+    apps_inner.append(&pinned_box);
 
     // Optional middle: unpinned running applications
     let unpinned_sep = create_separator();
     unpinned_sep.set_visible(false);
-    pill.append(&unpinned_sep);
+    apps_inner.append(&unpinned_sep);
 
-    let unpinned_box = GtkBox::new(Orientation::Horizontal, config.item_spacing);
+    let unpinned_box = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
     unpinned_box.set_valign(Align::Center);
     unpinned_box.set_visible(false);
-    pill.append(&unpinned_box);
+    apps_inner.append(&unpinned_box);
+
+    let apps_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::External)
+        .vscrollbar_policy(PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .kinetic_scrolling(true)
+        .overlay_scrolling(true)
+        .has_frame(false)
+        .max_content_width(initial_layout.apps_max_width)
+        .child(&apps_inner)
+        .build();
+    apps_scroll.add_css_class("idock-apps-scroll");
+    apps_scroll.set_valign(Align::Center);
+    pill.append(&apps_scroll);
 
     // Right: Back and Close Active Window action buttons
     let has_actions = config.show_back_button || config.show_close_button;
@@ -318,18 +370,19 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         pill.append(&create_separator());
     }
 
-    let actions_box = GtkBox::new(Orientation::Horizontal, config.item_spacing.max(6));
+    let actions_box = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing.max(4));
     actions_box.add_css_class("idock-actions-box");
     actions_box.set_valign(Align::Center);
 
-    let icon_draw_size = (config.icon_size / 2).clamp(16, 28);
+    let icon_draw_size = initial_layout.action_icon_size;
 
-    let back_button = config.show_back_button.then(|| {
+    let (back_button, back_icon) = if config.show_back_button {
         let btn = Button::new();
         btn.add_css_class("idock-action-btn");
         btn.add_css_class("idock-back-btn");
         btn.set_focusable(false);
-        btn.set_child(Some(&create_vector_icon(icon_draw_size, draw_back_icon)));
+        let icon = create_vector_icon(icon_draw_size, draw_back_icon);
+        btn.set_child(Some(&icon));
         if config.show_tooltips {
             btn.set_tooltip_text(Some(config.back_action.label()));
         }
@@ -345,15 +398,18 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             }
         });
         actions_box.append(&btn);
-        btn
-    });
+        (Some(btn), Some(icon))
+    } else {
+        (None, None)
+    };
 
-    let close_button = config.show_close_button.then(|| {
+    let (close_button, close_icon) = if config.show_close_button {
         let btn = Button::new();
         btn.add_css_class("idock-action-btn");
         btn.add_css_class("idock-close-btn");
         btn.set_focusable(false);
-        btn.set_child(Some(&create_vector_icon(icon_draw_size, draw_close_icon)));
+        let icon = create_vector_icon(icon_draw_size, draw_close_icon);
+        btn.set_child(Some(&icon));
         if config.show_tooltips {
             btn.set_tooltip_text(Some("Close Active Window"));
         }
@@ -369,8 +425,10 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             }
         });
         actions_box.append(&btn);
-        btn
-    });
+        (Some(btn), Some(icon))
+    } else {
+        (None, None)
+    };
 
     if has_actions {
         pill.append(&actions_box);
@@ -418,12 +476,12 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         });
         reveal_strip.add_controller(strip_tap);
 
-        // Swipe up on bottom edge handle to reveal; swipe down on pill to hide immediately.
+        // Swipe up on bottom edge handle to reveal; vertical swipe down on pill to hide.
         if config.touch_mode {
             let swipe_up = GestureDrag::new();
             let hide_swipe_up = Rc::clone(&auto_hide);
-            swipe_up.connect_drag_update(move |gesture, _, offset_y| {
-                if offset_y <= SWIPE_UP_THRESHOLD {
+            swipe_up.connect_drag_update(move |gesture, offset_x, offset_y| {
+                if offset_y <= SWIPE_UP_THRESHOLD && offset_y.abs() > offset_x.abs() * 1.2 {
                     hide_swipe_up.reveal_from_touch();
                     gesture.reset();
                 }
@@ -432,8 +490,9 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
 
             let swipe_down = GestureDrag::new();
             let hide_swipe_down = Rc::clone(&auto_hide);
-            swipe_down.connect_drag_update(move |gesture, _, offset_y| {
-                if offset_y >= SWIPE_DOWN_THRESHOLD {
+            swipe_down.connect_drag_update(move |gesture, offset_x, offset_y| {
+                // Require clearly vertical downward motion so horizontal icon scrolling never hides.
+                if offset_y >= SWIPE_DOWN_THRESHOLD && offset_y.abs() > offset_x.abs() * 1.4 {
                     hide_swipe_down.pointer_inside.set(false);
                     hide_swipe_down.hide_now();
                     gesture.reset();
@@ -444,23 +503,80 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     }
 
     let widgets = Rc::new(DockWidgets {
+        css_provider: css_provider.clone(),
+        pill,
+        pinned_box,
         pinned_slots: Rc::new(RefCell::new(pinned_slots)),
         unpinned_sep,
         unpinned_box,
         unpinned_slots: Rc::new(RefCell::new(Vec::new())),
+        apps_scroll,
+        actions_box,
         back_button,
+        back_icon,
         close_button,
+        close_icon,
+        last_layout: RefCell::new(initial_layout),
     });
+
+    // React dynamically to monitor hot-plug, rotation, or scale changes.
+    if let Some(display) = gdk::Display::default() {
+        let watched_monitors = Rc::new(RefCell::new(HashSet::<usize>::new()));
+        let attach_geometry_watchers = {
+            let watched = Rc::clone(&watched_monitors);
+            let state_w = Rc::clone(&state);
+            let widgets_w = Rc::clone(&widgets);
+            move || {
+                let Some(disp) = gdk::Display::default() else {
+                    return;
+                };
+                let monitors = disp.monitors();
+                for idx in 0..monitors.n_items() {
+                    if let Some(obj) = monitors.item(idx) {
+                        if let Ok(monitor) = obj.downcast::<gdk::Monitor>() {
+                            let ptr = monitor.as_ptr() as usize;
+                            if watched.borrow_mut().insert(ptr) {
+                                let state_g = Rc::clone(&state_w);
+                                let widgets_g = Rc::clone(&widgets_w);
+                                monitor.connect_geometry_notify(move |_| {
+                                    apply_responsive_layout(&state_g, &widgets_g);
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        attach_geometry_watchers();
+
+        let win_weak = window.downgrade();
+        let monitor_spec = config.monitor.clone();
+        let state_m = Rc::clone(&state);
+        let widgets_m = Rc::clone(&widgets);
+        display.monitors().connect_items_changed(move |_, _, _, _| {
+            if layer_shell_active {
+                if let Some(win) = win_weak.upgrade() {
+                    apply_configured_monitor(&win, monitor_spec.as_deref(), false);
+                }
+            }
+            attach_geometry_watchers();
+            apply_responsive_layout(&state_m, &widgets_m);
+        });
+    }
 
     // React to system dark/light preference changes when theme = "auto" and no custom bg_color overrides contrast.
     if config.theme == ThemeMode::Auto {
         if let Some(settings) = Settings::default() {
-            let cfg_clone = config.clone();
-            let provider_clone = css_provider.clone();
+            let state_s = Rc::clone(&state);
+            let widgets_s = Rc::clone(&widgets);
             settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
+                let st = state_s.borrow();
                 let is_dark =
-                    style::resolve_is_dark(&cfg_clone, s.is_gtk_application_prefer_dark_theme());
-                provider_clone.load_from_string(&style::generate_css(&cfg_clone, is_dark));
+                    style::resolve_is_dark(&st.config, s.is_gtk_application_prefer_dark_theme());
+                let layout = widgets_s.last_layout.borrow();
+                widgets_s
+                    .css_provider
+                    .load_from_string(&style::generate_css(&st.config, is_dark, &layout));
             });
         }
     }
@@ -482,6 +598,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
                 IpcMessage::Connected => {
                     logged_disconnect.set(false);
                     state_ipc.borrow_mut().ipc_connected = true;
+                    apply_responsive_layout(&state_ipc, &widgets_ipc);
                 }
                 IpcMessage::Disconnected(reason) => {
                     if !logged_disconnect.replace(true) {
@@ -498,6 +615,105 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     });
 
     window.present();
+    apply_responsive_layout(&state, &widgets);
+}
+
+fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
+    let (config, app_count) = {
+        let st = state.borrow();
+        let extra = if st.config.show_unpinned_running {
+            widgets.unpinned_slots.borrow().len()
+        } else {
+            0
+        };
+        (
+            st.config.clone(),
+            widgets.pinned_slots.borrow().len() + extra,
+        )
+    };
+    let avail = resolve_available_width(&config);
+    let new_layout = style::compute_layout(&config, avail, app_count);
+
+    {
+        let mut last = widgets.last_layout.borrow_mut();
+        if *last == new_layout {
+            return;
+        }
+        *last = new_layout.clone();
+    }
+
+    let prefer_dark = Settings::default()
+        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .unwrap_or(true);
+    let is_dark = style::resolve_is_dark(&config, prefer_dark);
+    widgets
+        .css_provider
+        .load_from_string(&style::generate_css(&config, is_dark, &new_layout));
+
+    widgets.pill.set_spacing(new_layout.item_spacing);
+    widgets.pinned_box.set_spacing(new_layout.item_spacing);
+    widgets.unpinned_box.set_spacing(new_layout.item_spacing);
+    widgets
+        .actions_box
+        .set_spacing(new_layout.item_spacing.max(4));
+    widgets
+        .apps_scroll
+        .set_max_content_width(new_layout.apps_max_width);
+
+    for slot in widgets.pinned_slots.borrow().iter() {
+        slot.icon.set_size(new_layout.icon_size);
+    }
+    for slot in widgets.unpinned_slots.borrow().iter() {
+        slot.icon.set_size(new_layout.icon_size);
+    }
+    if let Some(ref icon) = widgets.back_icon {
+        icon.set_content_width(new_layout.action_icon_size);
+        icon.set_content_height(new_layout.action_icon_size);
+    }
+    if let Some(ref icon) = widgets.close_icon {
+        icon.set_content_width(new_layout.action_icon_size);
+        icon.set_content_height(new_layout.action_icon_size);
+    }
+}
+
+fn resolve_available_width(config: &Config) -> Option<i32> {
+    if let Some(display) = gdk::Display::default() {
+        let monitor = config
+            .monitor
+            .as_deref()
+            .and_then(find_monitor)
+            .or_else(|| display.monitors().item(0).and_then(|o| o.downcast().ok()));
+        if let Some(mon) = monitor {
+            let w = mon.geometry().width();
+            if w > 0 {
+                return Some(w);
+            }
+        }
+    }
+
+    // Fallback: query niri Outputs IPC if GTK hasn't reported geometry yet at startup.
+    let socket = niri::niri_socket_path()?;
+    let outputs = niri::list_outputs(&socket).ok()?;
+    let matched = if let Some(spec) = config.monitor.as_deref() {
+        let spec_lower = spec.to_ascii_lowercase();
+        outputs
+            .iter()
+            .find(|o| o.name.eq_ignore_ascii_case(spec))
+            .or_else(|| {
+                outputs.iter().find(|o| {
+                    o.model
+                        .as_deref()
+                        .map(|m| m.to_ascii_lowercase().contains(&spec_lower))
+                        .unwrap_or(false)
+                })
+            })
+    } else {
+        outputs.first()
+    };
+    matched
+        .and_then(|o| o.logical_size)
+        .map(|(w, _)| w as i32)
+        .filter(|w| *w > 0)
 }
 
 fn apply_configured_monitor(
@@ -521,11 +737,13 @@ struct CreatedSlot {
     container: GtkBox,
     button: Button,
     dot: GtkBox,
+    icon: AppIconWidget,
 }
 
 fn create_app_slot(
     resolved: &ResolvedApp,
     config: &Config,
+    icon_size: i32,
     state: &Rc<RefCell<DockState>>,
     auto_hide: &Rc<AutoHideController>,
 ) -> CreatedSlot {
@@ -534,10 +752,11 @@ fn create_app_slot(
     container.set_halign(Align::Center);
     container.set_valign(Align::End);
 
+    let icon = load_app_icon(resolved, icon_size);
     let button = Button::new();
     button.add_css_class("idock-app-btn");
     button.set_focusable(false);
-    button.set_child(Some(&load_app_icon(resolved, config.icon_size)));
+    button.set_child(Some(icon.widget()));
     if config.show_tooltips {
         button.set_tooltip_text(Some(&resolved.name));
     }
@@ -623,6 +842,7 @@ fn create_app_slot(
         container,
         button,
         dot,
+        icon,
     }
 }
 
@@ -818,21 +1038,26 @@ fn refresh_ui(
         while let Some(child) = widgets.unpinned_box.first_child() {
             widgets.unpinned_box.remove(&child);
         }
-        let mut slots = widgets.unpinned_slots.borrow_mut();
-        slots.clear();
         let cfg = state.borrow().config.clone();
-        for app in new_apps {
-            let created = create_app_slot(&app, &cfg, state, auto_hide);
-            widgets.unpinned_box.append(&created.container);
-            slots.push(AppSlotWidgets {
-                app,
-                button: created.button,
-                dot: created.dot,
-            });
-        }
-        let visible = !slots.is_empty();
+        let current_icon_size = widgets.last_layout.borrow().icon_size;
+        let visible = {
+            let mut slots = widgets.unpinned_slots.borrow_mut();
+            slots.clear();
+            for app in new_apps {
+                let created = create_app_slot(&app, &cfg, current_icon_size, state, auto_hide);
+                widgets.unpinned_box.append(&created.container);
+                slots.push(AppSlotWidgets {
+                    app,
+                    button: created.button,
+                    dot: created.dot,
+                    icon: created.icon,
+                });
+            }
+            !slots.is_empty()
+        };
         widgets.unpinned_sep.set_visible(visible);
         widgets.unpinned_box.set_visible(visible);
+        apply_responsive_layout(state, widgets);
     }
 
     // Update unpinned indicators
@@ -939,13 +1164,13 @@ fn create_separator() -> GtkBox {
     sep
 }
 
-fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> gtk4::Widget {
+fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
     if let Some(ref icon_spec) = app.icon {
         let path = Path::new(icon_spec);
         if path.is_absolute() && path.is_file() {
             let img = Image::from_file(path);
             img.set_pixel_size(icon_size);
-            return img.upcast();
+            return AppIconWidget::Image(img);
         }
     }
 
@@ -969,12 +1194,12 @@ fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> gtk4::Widget {
             if !candidate.is_empty() && theme.has_icon(&candidate) {
                 let img = Image::from_icon_name(&candidate);
                 img.set_pixel_size(icon_size);
-                return img.upcast();
+                return AppIconWidget::Image(img);
             }
         }
     }
 
-    create_vector_icon(icon_size, draw_fallback_app_icon).upcast()
+    AppIconWidget::Vector(create_vector_icon(icon_size, draw_fallback_app_icon))
 }
 
 fn create_vector_icon<F>(size: i32, draw_fn: F) -> DrawingArea
@@ -1075,14 +1300,18 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     cr.close_path();
 }
 
-fn install_css(config: &Config, custom_css_path: Option<&Path>) -> CssProvider {
+fn install_css(
+    config: &Config,
+    layout: &EffectiveLayout,
+    custom_css_path: Option<&Path>,
+) -> CssProvider {
     let prefer_dark = Settings::default()
         .map(|s| s.is_gtk_application_prefer_dark_theme())
         .unwrap_or(true);
     let is_dark = style::resolve_is_dark(config, prefer_dark);
 
     let provider = CssProvider::new();
-    provider.load_from_string(&style::generate_css(config, is_dark));
+    provider.load_from_string(&style::generate_css(config, is_dark, layout));
 
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
