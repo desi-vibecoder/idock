@@ -2,6 +2,139 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RgbaColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: Option<f64>,
+}
+
+impl RgbaColor {
+    /// Parses `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r, g, b)`, or `rgba(r, g, b, a)`.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        if let Some(hex) = s.strip_prefix('#') {
+            return match hex.len() {
+                3 => {
+                    let r = parse_hex_nibble(&hex[0..1])?;
+                    let g = parse_hex_nibble(&hex[1..2])?;
+                    let b = parse_hex_nibble(&hex[2..3])?;
+                    Ok(Self { r, g, b, a: None })
+                }
+                6 => {
+                    let r = parse_hex_byte(&hex[0..2])?;
+                    let g = parse_hex_byte(&hex[2..4])?;
+                    let b = parse_hex_byte(&hex[4..6])?;
+                    Ok(Self { r, g, b, a: None })
+                }
+                8 => {
+                    let r = parse_hex_byte(&hex[0..2])?;
+                    let g = parse_hex_byte(&hex[2..4])?;
+                    let b = parse_hex_byte(&hex[4..6])?;
+                    let a = f64::from(parse_hex_byte(&hex[6..8])?) / 255.0;
+                    Ok(Self {
+                        r,
+                        g,
+                        b,
+                        a: Some(a),
+                    })
+                }
+                _ => Err(format!(
+                    "invalid hex color '{raw}': expected #RGB, #RRGGBB, or #RRGGBBAA"
+                )),
+            };
+        }
+
+        let lower = s.to_ascii_lowercase();
+        if let Some(inner) = lower
+            .strip_prefix("rgba(")
+            .and_then(|v| v.strip_suffix(')'))
+        {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() != 4 {
+                return Err(format!(
+                    "invalid rgba() color '{raw}': expected 4 comma-separated components"
+                ));
+            }
+            let r = parse_u8_channel(parts[0], raw)?;
+            let g = parse_u8_channel(parts[1], raw)?;
+            let b = parse_u8_channel(parts[2], raw)?;
+            let a: f64 = parts[3]
+                .parse()
+                .map_err(|_| format!("invalid alpha value in '{raw}'"))?;
+            if !a.is_finite() || !(0.0..=1.0).contains(&a) {
+                return Err(format!(
+                    "invalid alpha value in '{raw}': must be between 0.0 and 1.0"
+                ));
+            }
+            return Ok(Self {
+                r,
+                g,
+                b,
+                a: Some(a),
+            });
+        }
+
+        if let Some(inner) = lower.strip_prefix("rgb(").and_then(|v| v.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() != 3 {
+                return Err(format!(
+                    "invalid rgb() color '{raw}': expected 3 comma-separated components"
+                ));
+            }
+            let r = parse_u8_channel(parts[0], raw)?;
+            let g = parse_u8_channel(parts[1], raw)?;
+            let b = parse_u8_channel(parts[2], raw)?;
+            return Ok(Self { r, g, b, a: None });
+        }
+
+        Err(format!(
+            "invalid color '{raw}': use #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)"
+        ))
+    }
+
+    /// Relative perceptual luminance in `0.0..=1.0`.
+    pub fn luminance(self) -> f64 {
+        (0.2126 * f64::from(self.r) + 0.7152 * f64::from(self.g) + 0.0722 * f64::from(self.b))
+            / 255.0
+    }
+
+    /// Shifts RGB brightness by `delta` (`-1.0..=1.0`) and returns a CSS `rgba(...)` string.
+    pub fn to_css_rgba_shifted(self, delta: f64, alpha: f64) -> String {
+        let shift = |c: u8| -> u8 {
+            if delta >= 0.0 {
+                (f64::from(c) + (255.0 - f64::from(c)) * delta)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            } else {
+                (f64::from(c) * (1.0 + delta)).round().clamp(0.0, 255.0) as u8
+            }
+        };
+        format!(
+            "rgba({}, {}, {}, {:.2})",
+            shift(self.r),
+            shift(self.g),
+            shift(self.b),
+            alpha.clamp(0.0, 1.0)
+        )
+    }
+}
+
+fn parse_hex_nibble(s: &str) -> Result<u8, String> {
+    let val = u8::from_str_radix(s, 16).map_err(|_| format!("invalid hex digit '{s}'"))?;
+    Ok(val * 17)
+}
+
+fn parse_hex_byte(s: &str) -> Result<u8, String> {
+    u8::from_str_radix(s, 16).map_err(|_| format!("invalid hex byte '{s}'"))
+}
+
+fn parse_u8_channel(s: &str, raw: &str) -> Result<u8, String> {
+    s.parse::<u8>()
+        .map_err(|_| format!("invalid RGB channel '{s}' in '{raw}': expected 0..=255"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -17,16 +150,38 @@ pub struct Config {
     pub margin_bottom: i32,
     /// Corner radius of the dock pill.
     pub corner_radius: i32,
-    /// Glass background opacity (0.1..=1.0).
+    /// Custom background color (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`).
+    /// When omitted, uses the built-in frosted dark/light glass palette.
+    pub bg_color: Option<String>,
+    /// Glass background opacity (0.1..=1.0). Applied when `bg_color` has no explicit alpha.
     pub opacity: f64,
     /// Visual theme: "auto", "dark", or "light".
     pub theme: ThemeMode,
     /// Wayland layer-shell layer: "top" or "overlay".
     pub layer: LayerMode,
     /// Reserve space so niri tiles windows above the dock instead of behind it.
+    /// Automatically ignored while `auto_hide = true`.
     pub exclusive_zone: bool,
-    /// Optional output connector name (e.g. "eDP-1"). None lets the compositor pick.
+    /// Optional output connector name (e.g. "eDP-1", "HDMI-A-1"). None lets the compositor pick.
     pub monitor: Option<String>,
+    /// Automatically slide the dock down when idle and reveal on hover, tap, or swipe up.
+    pub auto_hide: bool,
+    /// Delay before hiding after pointer leaves or touch interaction finishes (0..=10000 ms).
+    pub auto_hide_delay_ms: u64,
+    /// Height in logical pixels of the bottom-edge reveal sensor strip (4..=48).
+    pub auto_hide_trigger_height: i32,
+    /// Width in logical pixels of the bottom-edge reveal sensor strip (64..=800).
+    pub auto_hide_trigger_width: i32,
+    /// Show a subtle iPadOS home-indicator grabber pill when auto-hidden.
+    pub auto_hide_show_handle: bool,
+    /// Keep the dock visible when no windows are open on niri.
+    pub auto_hide_keep_visible_when_empty: bool,
+    /// Enable touchscreen optimizations (larger hit targets, long-press menus, swipe gestures).
+    pub touch_mode: bool,
+    /// Minimum clickable/tappable button dimension in logical pixels when `touch_mode = true` (36..=96).
+    pub touch_min_target: i32,
+    /// Long-press duration in milliseconds to open an app's context menu on touch (200..=2000).
+    pub long_press_ms: u32,
     /// Show hover tooltips above icons and buttons.
     pub show_tooltips: bool,
     /// Show iPadOS-style running indicator dots/pills under open apps.
@@ -45,7 +200,7 @@ pub struct Config {
     pub back_fallback_to_previous_window: bool,
     /// Preferred terminal emulator for `.desktop` entries with `Terminal=true`.
     pub terminal: Option<String>,
-    /// Hover/press transition speed in milliseconds (0..=1000).
+    /// Hover/press/reveal transition speed in milliseconds (0..=1000).
     pub animation_duration_ms: u64,
     /// Pinned applications shown on the left side of the dock.
     pub pinned: Vec<PinnedApp>,
@@ -124,11 +279,21 @@ impl Default for Config {
             item_spacing: 8,
             margin_bottom: 12,
             corner_radius: 26,
+            bg_color: None,
             opacity: 0.72,
             theme: ThemeMode::Auto,
             layer: LayerMode::Top,
             exclusive_zone: false,
             monitor: None,
+            auto_hide: true,
+            auto_hide_delay_ms: 650,
+            auto_hide_trigger_height: 10,
+            auto_hide_trigger_width: 220,
+            auto_hide_show_handle: true,
+            auto_hide_keep_visible_when_empty: true,
+            touch_mode: true,
+            touch_min_target: 48,
+            long_press_ms: 450,
             show_tooltips: true,
             show_running_dots: true,
             show_unpinned_running: false,
@@ -236,6 +401,13 @@ impl Config {
         Ok(config)
     }
 
+    pub fn parsed_bg_color(&self) -> Result<Option<RgbaColor>, String> {
+        match self.bg_color.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => RgbaColor::parse(raw).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(24..=128).contains(&self.icon_size) {
             return Err(format!(
@@ -279,6 +451,37 @@ impl Config {
                 self.opacity
             ));
         }
+        self.parsed_bg_color()?;
+        if self.auto_hide_delay_ms > 10_000 {
+            return Err(format!(
+                "auto_hide_delay_ms must be <= 10000, got {}",
+                self.auto_hide_delay_ms
+            ));
+        }
+        if !(4..=48).contains(&self.auto_hide_trigger_height) {
+            return Err(format!(
+                "auto_hide_trigger_height must be between 4 and 48, got {}",
+                self.auto_hide_trigger_height
+            ));
+        }
+        if !(64..=800).contains(&self.auto_hide_trigger_width) {
+            return Err(format!(
+                "auto_hide_trigger_width must be between 64 and 800, got {}",
+                self.auto_hide_trigger_width
+            ));
+        }
+        if !(36..=96).contains(&self.touch_min_target) {
+            return Err(format!(
+                "touch_min_target must be between 36 and 96, got {}",
+                self.touch_min_target
+            ));
+        }
+        if !(200..=2000).contains(&self.long_press_ms) {
+            return Err(format!(
+                "long_press_ms must be between 200 and 2000, got {}",
+                self.long_press_ms
+            ));
+        }
         if self.animation_duration_ms > 1000 {
             return Err(format!(
                 "animation_duration_ms must be <= 1000, got {}",
@@ -312,22 +515,36 @@ impl Config {
     }
 
     pub fn default_config_toml() -> &'static str {
-        r#"# idock configuration (~/.config/idock/config.toml)
+        r##"# idock configuration (~/.config/idock/config.toml)
 # iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
 
 # Layout & appearance
-icon_size = 48
+icon_size = 48            # logical pixels (24..=128)
 padding_x = 14
 padding_y = 10
 item_spacing = 8
 margin_bottom = 12
 corner_radius = 26
-opacity = 0.72
+# bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
+opacity = 0.72            # applied when bg_color is unset or has no alpha
 theme = "auto"            # "auto" | "dark" | "light"
 layer = "top"             # "top" | "overlay"
-exclusive_zone = false    # true reserves space above the dock in niri
+exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140
-# monitor = "eDP-1"       # uncomment to pin to a specific output
+# monitor = "eDP-1"       # run `idock --list-monitors` to find connector names
+
+# Auto-hide (hover bottom edge, tap handle, or swipe up to reveal; swipe down to hide)
+auto_hide = true
+auto_hide_delay_ms = 650
+auto_hide_trigger_height = 10
+auto_hide_trigger_width = 220
+auto_hide_show_handle = true
+auto_hide_keep_visible_when_empty = true
+
+# Touch compatibility
+touch_mode = true         # larger tap targets, long-press menus, swipe gestures
+touch_min_target = 48     # minimum button size in logical pixels (36..=96)
+long_press_ms = 450       # hold duration to open app menu on touchscreen
 
 # Visibility options
 show_tooltips = true
@@ -376,7 +593,7 @@ name = "Code"
 icon = "visual-studio-code"
 app_id = "code"
 match_app_ids = ["Code", "code-oss"]
-"#
+"##
     }
 }
 
@@ -392,13 +609,21 @@ mod tests {
 
     #[test]
     fn partial_toml_uses_defaults() {
-        let toml = r#"
+        let toml = r##"
 icon_size = 56
+bg_color = "#1e1e2e"
+monitor = "HDMI-A-1"
+auto_hide = false
+touch_mode = true
 theme = "dark"
 back_action = "alt-left"
-"#;
+"##;
         let parsed = Config::from_toml_str(toml).unwrap();
         assert_eq!(parsed.icon_size, 56);
+        assert_eq!(parsed.bg_color.as_deref(), Some("#1e1e2e"));
+        assert_eq!(parsed.monitor.as_deref(), Some("HDMI-A-1"));
+        assert!(!parsed.auto_hide);
+        assert!(parsed.touch_mode);
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.back_action, BackAction::AltLeft);
         assert!(parsed.show_close_button);
@@ -406,9 +631,36 @@ back_action = "alt-left"
     }
 
     #[test]
-    fn rejects_invalid_opacity() {
-        let err = Config::from_toml_str("opacity = 1.5").unwrap_err();
-        assert!(err.contains("opacity"));
+    fn parses_hex_and_rgb_colors() {
+        let c3 = RgbaColor::parse("#abc").unwrap();
+        assert_eq!((c3.r, c3.g, c3.b, c3.a), (0xaa, 0xbb, 0xcc, None));
+
+        let c6 = RgbaColor::parse("#1e1e2e").unwrap();
+        assert_eq!((c6.r, c6.g, c6.b, c6.a), (0x1e, 0x1e, 0x2e, None));
+        assert!(c6.luminance() < 0.2);
+
+        let c8 = RgbaColor::parse("#ffffffcc").unwrap();
+        assert_eq!((c8.r, c8.g, c8.b), (255, 255, 255));
+        assert!((c8.a.unwrap() - 0.8).abs() < 0.01);
+        assert!(c8.luminance() > 0.9);
+
+        let rgb = RgbaColor::parse("rgb(20, 40, 80)").unwrap();
+        assert_eq!((rgb.r, rgb.g, rgb.b, rgb.a), (20, 40, 80, None));
+
+        let rgba = RgbaColor::parse("rgba(240, 244, 250, 0.65)").unwrap();
+        assert_eq!((rgba.r, rgba.g, rgba.b), (240, 244, 250));
+        assert!((rgba.a.unwrap() - 0.65).abs() < 0.001);
+    }
+
+    #[test]
+    fn rejects_invalid_bg_color_and_bounds() {
+        assert!(Config::from_toml_str("bg_color = \"not-a-color\"").is_err());
+        assert!(Config::from_toml_str("bg_color = \"#12345\"").is_err());
+        assert!(Config::from_toml_str("bg_color = \"rgba(0,0,0,2.0)\"").is_err());
+        assert!(Config::from_toml_str("opacity = 1.5").is_err());
+        assert!(Config::from_toml_str("auto_hide_trigger_height = 2").is_err());
+        assert!(Config::from_toml_str("touch_min_target = 16").is_err());
+        assert!(Config::from_toml_str("long_press_ms = 50").is_err());
     }
 
     #[test]

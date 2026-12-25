@@ -142,6 +142,10 @@ impl WindowTracker {
         self.windows.values()
     }
 
+    pub fn has_windows(&self) -> bool {
+        !self.windows.is_empty()
+    }
+
     /// Picks the window ID to focus when a dock icon is clicked.
     /// If one matching window is already focused, cycles to the next matching window.
     /// Otherwise picks the most recently focused matching window.
@@ -296,6 +300,80 @@ pub fn send_request(socket_path: &Path, payload: &serde_json::Value) -> Result<(
         return Err(format!("niri rejected request: {err}"));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NiriOutput {
+    pub name: String,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub logical_size: Option<(i64, i64)>,
+}
+
+pub fn parse_outputs_reply(val: &serde_json::Value) -> Result<Vec<NiriOutput>, String> {
+    if let Some(err) = val.get("Err") {
+        return Err(format!("niri rejected Outputs request: {err}"));
+    }
+    let Some(outputs_obj) = val
+        .get("Ok")
+        .and_then(|ok| ok.get("Outputs"))
+        .and_then(|o| o.as_object())
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut outputs = Vec::with_capacity(outputs_obj.len());
+    for (name, info) in outputs_obj {
+        let make = info
+            .get("make")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let model = info
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let logical_size = info
+            .get("logical")
+            .and_then(|l| Some((l.get("width")?.as_i64()?, l.get("height")?.as_i64()?)));
+        outputs.push(NiriOutput {
+            name: name.clone(),
+            make,
+            model,
+            logical_size,
+        });
+    }
+    outputs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(outputs)
+}
+
+pub fn list_outputs(socket_path: &Path) -> Result<Vec<NiriOutput>, String> {
+    let mut stream = UnixStream::connect(socket_path).map_err(|e| {
+        format!(
+            "failed to connect to niri socket {}: {e}",
+            socket_path.display()
+        )
+    })?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+
+    stream
+        .write_all(b"\"Outputs\"\n")
+        .map_err(|e| format!("failed to write Outputs request: {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("failed to flush Outputs request: {e}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    let bytes = reader
+        .read_line(&mut reply)
+        .map_err(|e| format!("failed to read niri Outputs reply: {e}"))?;
+    if bytes == 0 {
+        return Err("EOF waiting for niri Outputs reply".into());
+    }
+    let val: serde_json::Value = serde_json::from_str(reply.trim())
+        .map_err(|e| format!("invalid JSON reply from niri: {e}"))?;
+    parse_outputs_reply(&val)
 }
 
 pub fn spawn_event_listener(socket_path: Option<PathBuf>, tx: async_channel::Sender<IpcMessage>) {
@@ -497,5 +575,45 @@ mod tests {
             spawn_payload(&["firefox".into()]),
             json!({"Action": {"Spawn": {"command": ["firefox"]}}})
         );
+    }
+
+    #[test]
+    fn parses_outputs_reply_and_tracks_window_presence() {
+        let reply = json!({
+            "Ok": {
+                "Outputs": {
+                    "HDMI-A-1": {
+                        "make": "LG",
+                        "model": "UltraFine",
+                        "logical": { "width": 2560, "height": 1440 }
+                    },
+                    "eDP-1": {
+                        "make": "Apple",
+                        "model": "Built-in",
+                        "logical": { "width": 1728, "height": 1117 }
+                    }
+                }
+            }
+        });
+        let outputs = parse_outputs_reply(&reply).unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].name, "HDMI-A-1");
+        assert_eq!(outputs[0].logical_size, Some((2560, 1440)));
+        assert_eq!(outputs[1].name, "eDP-1");
+        assert_eq!(outputs[1].model.as_deref(), Some("Built-in"));
+
+        let mut tracker = WindowTracker::default();
+        assert!(!tracker.has_windows());
+        tracker.apply(NiriEvent::WindowOpenedOrChanged(NiriWindow {
+            id: 5,
+            title: Some("Term".into()),
+            app_id: Some("foot".into()),
+            workspace_id: Some(1),
+            is_focused: true,
+            is_urgent: false,
+        }));
+        assert!(tracker.has_windows());
+        tracker.apply(NiriEvent::WindowClosed { id: 5 });
+        assert!(!tracker.has_windows());
     }
 }

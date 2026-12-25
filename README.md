@@ -12,12 +12,14 @@ An **iPadOS-style floating dock** built in **Rust** with **GTK4** and **gtk4-lay
 
 ## Features
 
-- **iPadOS frosted-glass floating pill** — rounded translucent dock anchored bottom-center with soft shadow, top specular edge, smooth hover magnification, and automatic dark/light theme support.
-- **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on click, and right-click popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
+- **iPadOS frosted-glass floating pill** — rounded translucent dock anchored bottom-center with soft shadow, top specular edge, smooth hover/tap animations, and automatic dark/light theme support.
+- **Touch-compatible** — generous minimum tap targets (`touch_min_target = 48`), long-press context menus (`GestureLongPress`), tap/swipe-up to reveal from the bottom indicator bar, swipe-down on the dock to hide, and touch-friendly popover rows.
+- **Auto-hide** — slides away smoothly after `auto_hide_delay_ms`, shrinking to a subtle iPadOS home-indicator grabber strip so apps underneath keep full click/touch access. Stays visible while hovering, holding a menu open, or when no windows are open on niri (`auto_hide_keep_visible_when_empty = true`).
+- **Display selection & hotplug** — pin `idock` to a specific monitor by connector (`eDP-1`, `HDMI-A-1`) or model substring via `monitor = "..."` or `-m / --monitor`. List outputs with `idock --list-monitors`. Automatically moves onto the configured monitor when hot-plugged.
+- **Configurable icon size & background color** — tune `icon_size` (`24..=128`), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
+- **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
 - **Right: Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
-- **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions. No version-pinned `niri-ipc` crate coupling.
-- **Arch Linux & Arch Linux ARM ready** — official dependencies (`gtk4`, `gtk4-layer-shell`) are packaged for both `x86_64` and `aarch64`, with a `PKGBUILD`, systemd user unit, and niri snippet included.
-- **Optional unpinned running apps** — disabled by default to keep the layout minimal; enable with `show_unpinned_running = true`.
+- **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions.
 
 ## Dependencies
 
@@ -77,6 +79,36 @@ systemctl --user enable --now idock.service
 
 On first launch, `idock` writes a default configuration file to `~/.config/idock/config.toml` (or `$XDG_CONFIG_HOME/idock/config.toml`). See [examples/config.toml](examples/config.toml) for all options.
 
+### Appearance, Display, Auto-Hide & Touch
+
+```toml
+# Specify display (run `idock --list-monitors` inside niri)
+monitor = "eDP-1"
+
+# Icon size (logical pixels, 24..=128)
+icon_size = 52
+
+# Background color (#RGB, #RRGGBB, #RRGGBBAA, rgb(...), rgba(...))
+bg_color = "#1e1e2e"
+opacity = 0.78
+theme = "auto"            # adapts foreground contrast to bg_color luminance
+
+# Auto-hide
+auto_hide = true
+auto_hide_delay_ms = 650
+auto_hide_trigger_height = 10
+auto_hide_trigger_width = 220
+auto_hide_show_handle = true
+auto_hide_keep_visible_when_empty = true
+
+# Touch compatibility
+touch_mode = true
+touch_min_target = 48     # 36..=96 px
+long_press_ms = 450       # hold duration for app menu
+```
+
+Note: When `auto_hide = true`, `exclusive_zone` is automatically disabled so tiled windows can occupy the full screen height underneath the auto-hiding dock.
+
 ### Back button modes
 
 Configure `back_action` in `config.toml`:
@@ -113,6 +145,14 @@ niri msg windows
 ```text
 -c, --config <PATH>        Path to TOML configuration file
     --css <PATH>           Path to an extra CSS stylesheet override
+-m, --monitor <NAME>       Display connector or model substring (overrides config)
+    --list-monitors        List connected displays from niri IPC and exit
+    --icon-size <PX>       Icon size in logical pixels, 24..=128 (overrides config)
+    --bg-color <COLOR>     Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
+    --auto-hide            Enable auto-hide (overrides config)
+    --no-auto-hide         Disable auto-hide (overrides config)
+    --touch                Enable touch optimizations (overrides config)
+    --no-touch             Disable touch optimizations (overrides config)
     --print-default-config Print the default config.toml to stdout
     --validate-config      Validate the config file and exit
 -V, --version              Print version information

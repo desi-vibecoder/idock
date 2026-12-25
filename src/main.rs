@@ -18,6 +18,12 @@ const APP_ID: &str = "io.github.desi_vibecoder.idock";
 struct CliArgs {
     config_path: Option<PathBuf>,
     css_path: Option<PathBuf>,
+    monitor: Option<String>,
+    icon_size: Option<i32>,
+    bg_color: Option<String>,
+    auto_hide: Option<bool>,
+    touch_mode: Option<bool>,
+    list_monitors: bool,
     print_default_config: bool,
     validate_config: bool,
     show_help: bool,
@@ -34,6 +40,11 @@ fn parse_args() -> Result<CliArgs, String> {
             "-V" | "--version" => parsed.show_version = true,
             "--print-default-config" => parsed.print_default_config = true,
             "--validate-config" => parsed.validate_config = true,
+            "--list-monitors" => parsed.list_monitors = true,
+            "--auto-hide" => parsed.auto_hide = Some(true),
+            "--no-auto-hide" => parsed.auto_hide = Some(false),
+            "--touch" => parsed.touch_mode = Some(true),
+            "--no-touch" => parsed.touch_mode = Some(false),
             "-c" | "--config" => {
                 let value = args
                     .next()
@@ -45,6 +56,27 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| format!("missing path argument for {arg}"))?;
                 parsed.css_path = Some(PathBuf::from(value));
+            }
+            "-m" | "--monitor" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing monitor name argument for {arg}"))?;
+                parsed.monitor = Some(value);
+            }
+            "--icon-size" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing pixel value for {arg}"))?;
+                let px: i32 = value.parse().map_err(|_| {
+                    format!("invalid --icon-size value '{value}': expected 24..=128")
+                })?;
+                parsed.icon_size = Some(px);
+            }
+            "--bg-color" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing color value for {arg}"))?;
+                parsed.bg_color = Some(value);
             }
             other => {
                 return Err(format!(
@@ -68,12 +100,54 @@ USAGE:
 OPTIONS:
     -c, --config <PATH>        Path to TOML configuration file
         --css <PATH>           Path to an extra CSS stylesheet override
+    -m, --monitor <NAME>       Display connector or model substring (overrides config)
+        --list-monitors        List connected displays from niri IPC and exit
+        --icon-size <PX>       Icon size in logical pixels, 24..=128 (overrides config)
+        --bg-color <COLOR>     Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
+        --auto-hide            Enable auto-hide (overrides config)
+        --no-auto-hide         Disable auto-hide (overrides config)
+        --touch                Enable touch optimizations (overrides config)
+        --no-touch             Disable touch optimizations (overrides config)
         --print-default-config Print the default config.toml to stdout
         --validate-config      Validate the config file and exit
     -V, --version              Print version information
     -h, --help                 Print this help message",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn list_monitors() -> ExitCode {
+    if let Some(socket) = niri::niri_socket_path() {
+        match niri::list_outputs(&socket) {
+            Ok(outputs) => {
+                if outputs.is_empty() {
+                    println!("No outputs reported by niri.");
+                } else {
+                    for out in outputs {
+                        let details = match (&out.make, &out.model) {
+                            (Some(make), Some(model)) => format!("{make} {model}"),
+                            (None, Some(model)) => model.clone(),
+                            (Some(make), None) => make.clone(),
+                            (None, None) => "Unknown display".into(),
+                        };
+                        let res = out
+                            .logical_size
+                            .map(|(w, h)| format!("{w}x{h}"))
+                            .unwrap_or_else(|| "unknown size".into());
+                        println!("{}\t{}\t{}", out.name, res, details);
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("idock: failed to query niri outputs: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    eprintln!("idock: NIRI_SOCKET is not set; run inside a niri session to list outputs");
+    ExitCode::FAILURE
 }
 
 fn main() -> ExitCode {
@@ -97,14 +171,40 @@ fn main() -> ExitCode {
         print!("{}", Config::default_config_toml());
         return ExitCode::SUCCESS;
     }
+    if cli.list_monitors {
+        return list_monitors();
+    }
 
-    let (config, resolved_path) = match Config::load_or_create_default(cli.config_path.as_deref()) {
-        Ok(pair) => pair,
-        Err(err) => {
-            eprintln!("idock: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let (mut config, resolved_path) =
+        match Config::load_or_create_default(cli.config_path.as_deref()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!("idock: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+    // Apply CLI overrides and re-validate before startup.
+    if let Some(monitor) = cli.monitor {
+        config.monitor = (!monitor.trim().is_empty()).then_some(monitor);
+    }
+    if let Some(icon_size) = cli.icon_size {
+        config.icon_size = icon_size;
+    }
+    if let Some(bg_color) = cli.bg_color {
+        config.bg_color = (!bg_color.trim().is_empty()).then_some(bg_color);
+    }
+    if let Some(auto_hide) = cli.auto_hide {
+        config.auto_hide = auto_hide;
+    }
+    if let Some(touch_mode) = cli.touch_mode {
+        config.touch_mode = touch_mode;
+    }
+
+    if let Err(err) = config.validate() {
+        eprintln!("idock: invalid configuration: {err}");
+        return ExitCode::FAILURE;
+    }
 
     if cli.validate_config {
         println!("idock: config valid ({})", resolved_path.display());

@@ -1,5 +1,5 @@
 use crate::actions;
-use crate::config::{Config, LayerMode, ThemeMode};
+use crate::config::{BackAction, Config, LayerMode, ThemeMode};
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
 use crate::style;
@@ -8,7 +8,8 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea,
-    GestureClick, Image, Label, Orientation, Popover, PositionType, Settings,
+    EventControllerMotion, GestureClick, GestureDrag, GestureLongPress, Image, Label, Orientation,
+    Popover, PositionType, Revealer, RevealerTransitionType, Settings,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -16,6 +17,12 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
+
+const STARTUP_REVEAL_MS: u64 = 2000;
+const TOUCH_REVEAL_HOLD_MS: u64 = 2600;
+const SWIPE_UP_THRESHOLD: f64 = -18.0;
+const SWIPE_DOWN_THRESHOLD: f64 = 24.0;
 
 struct DockState {
     config: Config,
@@ -41,6 +48,145 @@ struct DockWidgets {
     close_button: Option<Button>,
 }
 
+struct AutoHideController {
+    enabled: bool,
+    delay_ms: u64,
+    keep_visible_when_empty: bool,
+    revealer: Revealer,
+    reveal_strip: GtkBox,
+    pointer_inside: Cell<bool>,
+    active_popovers: Cell<u32>,
+    pending_hide: RefCell<Option<glib::SourceId>>,
+    startup_hold: Cell<bool>,
+    has_windows: Cell<bool>,
+    ipc_connected: Cell<bool>,
+}
+
+impl AutoHideController {
+    fn new(config: &Config, revealer: Revealer, reveal_strip: GtkBox) -> Rc<Self> {
+        let controller = Rc::new(Self {
+            enabled: config.auto_hide,
+            delay_ms: config.auto_hide_delay_ms,
+            keep_visible_when_empty: config.auto_hide_keep_visible_when_empty,
+            revealer,
+            reveal_strip,
+            pointer_inside: Cell::new(false),
+            active_popovers: Cell::new(0),
+            pending_hide: RefCell::new(None),
+            startup_hold: Cell::new(config.auto_hide),
+            has_windows: Cell::new(false),
+            ipc_connected: Cell::new(false),
+        });
+
+        if !controller.enabled {
+            controller.revealer.set_reveal_child(true);
+            controller.reveal_strip.set_visible(false);
+        } else {
+            controller.revealer.set_reveal_child(true);
+            controller.reveal_strip.set_visible(false);
+
+            let weak = Rc::downgrade(&controller);
+            glib::timeout_add_local_once(Duration::from_millis(STARTUP_REVEAL_MS), move || {
+                if let Some(ctrl) = weak.upgrade() {
+                    ctrl.startup_hold.set(false);
+                    ctrl.schedule_hide_if_idle(ctrl.delay_ms);
+                }
+            });
+        }
+
+        controller
+    }
+
+    fn cancel_pending_hide(&self) {
+        if let Some(source_id) = self.pending_hide.borrow_mut().take() {
+            source_id.remove();
+        }
+    }
+
+    fn should_stay_visible(&self) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.startup_hold.get() || self.pointer_inside.get() || self.active_popovers.get() > 0 {
+            return true;
+        }
+        if self.keep_visible_when_empty && self.ipc_connected.get() && !self.has_windows.get() {
+            return true;
+        }
+        false
+    }
+
+    fn reveal(&self) {
+        self.cancel_pending_hide();
+        self.reveal_strip.set_visible(false);
+        self.revealer.set_reveal_child(true);
+    }
+
+    fn hide_now(&self) {
+        if !self.enabled || self.active_popovers.get() > 0 {
+            return;
+        }
+        if self.keep_visible_when_empty && self.ipc_connected.get() && !self.has_windows.get() {
+            return;
+        }
+        self.cancel_pending_hide();
+        self.revealer.set_reveal_child(false);
+        self.reveal_strip.set_visible(true);
+    }
+
+    fn schedule_hide_if_idle(self: &Rc<Self>, delay_ms: u64) {
+        if !self.enabled {
+            return;
+        }
+        self.cancel_pending_hide();
+        if self.should_stay_visible() {
+            self.reveal();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let source_id = glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.pending_hide.borrow_mut().take();
+                if !ctrl.should_stay_visible() {
+                    ctrl.revealer.set_reveal_child(false);
+                    ctrl.reveal_strip.set_visible(true);
+                }
+            }
+        });
+        *self.pending_hide.borrow_mut() = Some(source_id);
+    }
+
+    fn set_window_presence(self: &Rc<Self>, ipc_connected: bool, has_windows: bool) {
+        self.ipc_connected.set(ipc_connected);
+        self.has_windows.set(has_windows);
+        if !self.enabled {
+            return;
+        }
+        if self.should_stay_visible() {
+            self.reveal();
+        } else {
+            self.schedule_hide_if_idle(self.delay_ms);
+        }
+    }
+
+    fn reveal_from_touch(self: &Rc<Self>) {
+        self.reveal();
+        self.schedule_hide_if_idle(self.delay_ms.max(TOUCH_REVEAL_HOLD_MS));
+    }
+
+    fn popover_opened(&self) {
+        self.active_popovers
+            .set(self.active_popovers.get().saturating_add(1));
+        self.reveal();
+    }
+
+    fn popover_closed(self: &Rc<Self>) {
+        self.active_popovers
+            .set(self.active_popovers.get().saturating_sub(1));
+        self.schedule_hide_if_idle(self.delay_ms);
+    }
+}
+
 pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathBuf>) {
     let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
     let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
@@ -52,13 +198,16 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         .title("idock")
         .decorated(false)
         .resizable(false)
+        .default_width(1)
+        .default_height(1)
         .build();
     window.add_css_class("idock-window");
 
     let is_wayland = gdk::Display::default()
         .map(|d| d.backend().is_wayland())
         .unwrap_or(false);
-    if is_wayland && gtk4_layer_shell::is_supported() {
+    let layer_shell_active = is_wayland && gtk4_layer_shell::is_supported();
+    if layer_shell_active {
         window.init_layer_shell();
         window.set_namespace(Some("idock"));
         let layer = match config.layer {
@@ -70,23 +219,55 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         // Never steal keyboard focus so Close Active Window and Back act on the active app.
         window.set_keyboard_mode(KeyboardMode::None);
 
-        if config.exclusive_zone {
+        if config.exclusive_zone && !config.auto_hide {
             window.auto_exclusive_zone_enable();
+        } else {
+            window.set_exclusive_zone(0);
         }
-        if let Some(ref connector) = config.monitor {
-            if let Some(monitor) = find_monitor_by_connector(connector) {
-                window.set_monitor(Some(&monitor));
-            } else {
-                eprintln!(
-                    "idock: warning: monitor '{connector}' not found; letting compositor place dock"
-                );
-            }
+
+        apply_configured_monitor(&window, config.monitor.as_deref(), true);
+
+        // Move the dock automatically when the configured monitor is hot-plugged.
+        if let (Some(monitor_spec), Some(display)) =
+            (config.monitor.clone(), gdk::Display::default())
+        {
+            let win_weak = window.downgrade();
+            display.monitors().connect_items_changed(move |_, _, _, _| {
+                if let Some(win) = win_weak.upgrade() {
+                    apply_configured_monitor(&win, Some(&monitor_spec), false);
+                }
+            });
         }
     } else {
         eprintln!(
             "idock: note: compositor does not support wlr-layer-shell; opening as normal window"
         );
     }
+
+    let root = GtkBox::new(Orientation::Vertical, 0);
+    root.add_css_class("idock-root");
+    root.set_halign(Align::Center);
+    root.set_valign(Align::End);
+
+    let revealer = Revealer::new();
+    revealer.set_transition_type(RevealerTransitionType::SlideUp);
+    revealer.set_transition_duration((config.animation_duration_ms * 2).clamp(120, 480) as u32);
+    revealer.set_valign(Align::End);
+    revealer.set_halign(Align::Center);
+
+    let reveal_strip = GtkBox::new(Orientation::Vertical, 0);
+    reveal_strip.add_css_class("idock-reveal-strip");
+    reveal_strip.set_halign(Align::Center);
+    reveal_strip.set_valign(Align::End);
+    if config.auto_hide_show_handle {
+        let handle = GtkBox::new(Orientation::Horizontal, 0);
+        handle.add_css_class("idock-reveal-handle");
+        handle.set_halign(Align::Center);
+        handle.set_valign(Align::End);
+        reveal_strip.append(&handle);
+    }
+
+    let auto_hide = AutoHideController::new(&config, revealer.clone(), reveal_strip.clone());
 
     let outer = GtkBox::new(Orientation::Horizontal, 0);
     outer.add_css_class("idock-outer");
@@ -111,7 +292,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     pinned_box.set_valign(Align::Center);
     let mut pinned_slots = Vec::with_capacity(pinned_apps.len());
     for resolved in &pinned_apps {
-        let slot = create_app_slot(resolved, &config, &state);
+        let slot = create_app_slot(resolved, &config, &state, &auto_hide);
         pinned_box.append(&slot.container);
         pinned_slots.push(AppSlotWidgets {
             app: resolved.clone(),
@@ -141,7 +322,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     actions_box.add_css_class("idock-actions-box");
     actions_box.set_valign(Align::Center);
 
-    let icon_draw_size = (config.icon_size / 2).clamp(16, 26);
+    let icon_draw_size = (config.icon_size / 2).clamp(16, 28);
 
     let back_button = config.show_back_button.then(|| {
         let btn = Button::new();
@@ -153,9 +334,15 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             btn.set_tooltip_text(Some(config.back_action.label()));
         }
         let state_ref = Rc::clone(&state);
+        let hide_ref = Rc::clone(&auto_hide);
         btn.connect_clicked(move |_| {
-            let st = state_ref.borrow();
-            actions::execute_back(&st.config, &st.tracker);
+            {
+                let st = state_ref.borrow();
+                actions::execute_back(&st.config, &st.tracker);
+            }
+            if !hide_ref.pointer_inside.get() {
+                hide_ref.schedule_hide_if_idle(hide_ref.delay_ms);
+            }
         });
         actions_box.append(&btn);
         btn
@@ -171,9 +358,15 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             btn.set_tooltip_text(Some("Close Active Window"));
         }
         let state_ref = Rc::clone(&state);
+        let hide_ref = Rc::clone(&auto_hide);
         btn.connect_clicked(move |_| {
-            let st = state_ref.borrow();
-            actions::close_active_window(&st.tracker);
+            {
+                let st = state_ref.borrow();
+                actions::close_active_window(&st.tracker);
+            }
+            if !hide_ref.pointer_inside.get() {
+                hide_ref.schedule_hide_if_idle(hide_ref.delay_ms);
+            }
         });
         actions_box.append(&btn);
         btn
@@ -184,7 +377,71 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     }
 
     outer.append(&pill);
-    window.set_child(Some(&outer));
+    revealer.set_child(Some(&outer));
+    root.append(&revealer);
+    root.append(&reveal_strip);
+    window.set_child(Some(&root));
+
+    // Auto-hide pointer hover & touch swipe controllers.
+    if config.auto_hide {
+        let dock_motion = EventControllerMotion::new();
+        let hide_enter = Rc::clone(&auto_hide);
+        dock_motion.connect_enter(move |_, _, _| {
+            hide_enter.pointer_inside.set(true);
+            hide_enter.reveal();
+        });
+        let hide_leave = Rc::clone(&auto_hide);
+        dock_motion.connect_leave(move |_| {
+            hide_leave.pointer_inside.set(false);
+            hide_leave.schedule_hide_if_idle(hide_leave.delay_ms);
+        });
+        outer.add_controller(dock_motion);
+
+        let strip_motion = EventControllerMotion::new();
+        let hide_strip_enter = Rc::clone(&auto_hide);
+        strip_motion.connect_enter(move |_, _, _| {
+            hide_strip_enter.pointer_inside.set(true);
+            hide_strip_enter.reveal();
+        });
+        let hide_strip_leave = Rc::clone(&auto_hide);
+        strip_motion.connect_leave(move |_| {
+            hide_strip_leave.pointer_inside.set(false);
+            hide_strip_leave.schedule_hide_if_idle(hide_strip_leave.delay_ms);
+        });
+        reveal_strip.add_controller(strip_motion);
+
+        // Tap bottom edge strip / home bar to reveal on touchscreens.
+        let strip_tap = GestureClick::new();
+        let hide_tap = Rc::clone(&auto_hide);
+        strip_tap.connect_pressed(move |_, _, _, _| {
+            hide_tap.reveal_from_touch();
+        });
+        reveal_strip.add_controller(strip_tap);
+
+        // Swipe up on bottom edge handle to reveal; swipe down on pill to hide immediately.
+        if config.touch_mode {
+            let swipe_up = GestureDrag::new();
+            let hide_swipe_up = Rc::clone(&auto_hide);
+            swipe_up.connect_drag_update(move |gesture, _, offset_y| {
+                if offset_y <= SWIPE_UP_THRESHOLD {
+                    hide_swipe_up.reveal_from_touch();
+                    gesture.reset();
+                }
+            });
+            reveal_strip.add_controller(swipe_up);
+
+            let swipe_down = GestureDrag::new();
+            let hide_swipe_down = Rc::clone(&auto_hide);
+            swipe_down.connect_drag_update(move |gesture, _, offset_y| {
+                if offset_y >= SWIPE_DOWN_THRESHOLD {
+                    hide_swipe_down.pointer_inside.set(false);
+                    hide_swipe_down.hide_now();
+                    gesture.reset();
+                }
+            });
+            pill.add_controller(swipe_down);
+        }
+    }
 
     let widgets = Rc::new(DockWidgets {
         pinned_slots: Rc::new(RefCell::new(pinned_slots)),
@@ -195,23 +452,21 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         close_button,
     });
 
-    // React to system dark/light preference changes when theme = "auto".
+    // React to system dark/light preference changes when theme = "auto" and no custom bg_color overrides contrast.
     if config.theme == ThemeMode::Auto {
         if let Some(settings) = Settings::default() {
             let cfg_clone = config.clone();
             let provider_clone = css_provider.clone();
             settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
-                let is_dark = style::resolve_is_dark(
-                    cfg_clone.theme,
-                    s.is_gtk_application_prefer_dark_theme(),
-                );
+                let is_dark =
+                    style::resolve_is_dark(&cfg_clone, s.is_gtk_application_prefer_dark_theme());
                 provider_clone.load_from_string(&style::generate_css(&cfg_clone, is_dark));
             });
         }
     }
 
     // Initial state sync before IPC connects.
-    refresh_ui(&state, &widgets);
+    refresh_ui(&state, &widgets, &auto_hide);
 
     // Start resilient niri IPC EventStream thread.
     let (tx, rx) = async_channel::unbounded::<IpcMessage>();
@@ -219,6 +474,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
 
     let state_ipc = Rc::clone(&state);
     let widgets_ipc = Rc::clone(&widgets);
+    let hide_ipc = Rc::clone(&auto_hide);
     let logged_disconnect = Cell::new(false);
     glib::spawn_future_local(async move {
         while let Ok(msg) = rx.recv().await {
@@ -237,11 +493,28 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
                     state_ipc.borrow_mut().tracker.apply(event);
                 }
             }
-            refresh_ui(&state_ipc, &widgets_ipc);
+            refresh_ui(&state_ipc, &widgets_ipc, &hide_ipc);
         }
     });
 
     window.present();
+}
+
+fn apply_configured_monitor(
+    window: &ApplicationWindow,
+    monitor_spec: Option<&str>,
+    warn_if_missing: bool,
+) {
+    let Some(spec) = monitor_spec.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if let Some(monitor) = find_monitor(spec) {
+        window.set_monitor(Some(&monitor));
+    } else if warn_if_missing {
+        eprintln!(
+            "idock: warning: monitor '{spec}' not found; letting compositor place dock (run `idock --list-monitors` to see names)"
+        );
+    }
 }
 
 struct CreatedSlot {
@@ -254,6 +527,7 @@ fn create_app_slot(
     resolved: &ResolvedApp,
     config: &Config,
     state: &Rc<RefCell<DockState>>,
+    auto_hide: &Rc<AutoHideController>,
 ) -> CreatedSlot {
     let container = GtkBox::new(Orientation::Vertical, 0);
     container.add_css_class("idock-app-slot");
@@ -276,40 +550,74 @@ fn create_app_slot(
     container.append(&button);
     container.append(&dot);
 
-    // Left-click: cycle/focus matching running windows, or launch if none are running.
+    let suppress_next_click = Rc::new(Cell::new(false));
+
+    // Left-click / tap: cycle/focus matching running windows, or launch if none are running.
     let app_click = resolved.clone();
     let state_click = Rc::clone(state);
+    let hide_click = Rc::clone(auto_hide);
+    let suppress_click = Rc::clone(&suppress_next_click);
     button.connect_clicked(move |_| {
-        let st = state_click.borrow();
-        let matching: Vec<u64> = st
-            .tracker
-            .windows_matching(|id| app_click.matches_app_id(id))
-            .into_iter()
-            .map(|w| w.id)
-            .collect();
-        if let Some(target_id) = st.tracker.next_window_to_focus(&matching) {
-            actions::focus_window(target_id);
-        } else {
-            actions::launch_app(
-                &app_click.command,
-                app_click.terminal,
-                st.config.terminal.as_deref(),
-            );
+        if suppress_click.replace(false) {
+            return;
+        }
+        {
+            let st = state_click.borrow();
+            let matching: Vec<u64> = st
+                .tracker
+                .windows_matching(|id| app_click.matches_app_id(id))
+                .into_iter()
+                .map(|w| w.id)
+                .collect();
+            if let Some(target_id) = st.tracker.next_window_to_focus(&matching) {
+                actions::focus_window(target_id);
+            } else {
+                actions::launch_app(
+                    &app_click.command,
+                    app_click.terminal,
+                    st.config.terminal.as_deref(),
+                );
+            }
+        }
+        if !hide_click.pointer_inside.get() {
+            hide_click.schedule_hide_if_idle(hide_click.delay_ms);
         }
     });
 
     // Right-click: native popover menu (Focus / New Window / Close).
-    let gesture = GestureClick::builder().button(3).build();
+    let right_click = GestureClick::builder().button(3).build();
     let app_menu = resolved.clone();
     let state_menu = Rc::clone(state);
+    let hide_menu = Rc::clone(auto_hide);
     let btn_weak = button.downgrade();
-    gesture.connect_pressed(move |_, _, _, _| {
+    right_click.connect_pressed(move |_, _, _, _| {
         let Some(anchor) = btn_weak.upgrade() else {
             return;
         };
-        show_app_popover(&anchor, &app_menu, &state_menu);
+        show_app_popover(&anchor, &app_menu, &state_menu, &hide_menu);
     });
-    button.add_controller(gesture);
+    button.add_controller(right_click);
+
+    // Touch long-press: open the same context menu without triggering click/launch.
+    if config.touch_mode {
+        let long_press = GestureLongPress::builder()
+            .delay_factor((f64::from(config.long_press_ms) / 500.0).clamp(0.4, 4.0))
+            .build();
+        let app_lp = resolved.clone();
+        let state_lp = Rc::clone(state);
+        let hide_lp = Rc::clone(auto_hide);
+        let btn_weak_lp = button.downgrade();
+        let suppress_lp = Rc::clone(&suppress_next_click);
+        long_press.connect_pressed(move |gesture, _, _| {
+            let Some(anchor) = btn_weak_lp.upgrade() else {
+                return;
+            };
+            suppress_lp.set(true);
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            show_app_popover(&anchor, &app_lp, &state_lp, &hide_lp);
+        });
+        button.add_controller(long_press);
+    }
 
     CreatedSlot {
         container,
@@ -318,13 +626,20 @@ fn create_app_slot(
     }
 }
 
-fn show_app_popover(anchor: &Button, app: &ResolvedApp, state: &Rc<RefCell<DockState>>) {
+fn show_app_popover(
+    anchor: &Button,
+    app: &ResolvedApp,
+    state: &Rc<RefCell<DockState>>,
+    auto_hide: &Rc<AutoHideController>,
+) {
     let popover = Popover::new();
     popover.add_css_class("idock-popover");
     popover.set_has_arrow(true);
     popover.set_position(PositionType::Top);
     popover.set_parent(anchor);
     popover.set_autohide(true);
+
+    auto_hide.popover_opened();
 
     let menu_box = GtkBox::new(Orientation::Vertical, 2);
     let title = Label::new(Some(&app.name));
@@ -397,8 +712,10 @@ fn show_app_popover(anchor: &Button, app: &ResolvedApp, state: &Rc<RefCell<DockS
     }
 
     popover.set_child(Some(&menu_box));
-    popover.connect_closed(|p| {
+    let hide_closed = Rc::clone(auto_hide);
+    popover.connect_closed(move |p| {
         p.unparent();
+        hide_closed.popover_closed();
     });
     popover.popup();
 }
@@ -415,8 +732,20 @@ fn make_menu_button(label_text: &str, destructive: bool) -> Button {
     btn
 }
 
-fn refresh_ui(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
-    let (pinned_updates, focused_title, ipc_connected, show_tooltips, back_label, unpinned_rebuild) = {
+fn refresh_ui(
+    state: &Rc<RefCell<DockState>>,
+    widgets: &Rc<DockWidgets>,
+    auto_hide: &Rc<AutoHideController>,
+) {
+    let (
+        pinned_updates,
+        focused_title,
+        ipc_connected,
+        has_windows,
+        show_tooltips,
+        back_action,
+        unpinned_rebuild,
+    ) = {
         let mut st = state.borrow_mut();
 
         let pinned_updates: Vec<(bool, bool, bool, usize)> = st
@@ -465,11 +794,14 @@ fn refresh_ui(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
             pinned_updates,
             focused_title,
             st.ipc_connected,
+            st.tracker.has_windows(),
             st.config.show_tooltips,
-            st.config.back_action.label(),
+            st.config.back_action,
             unpinned_rebuild,
         )
     };
+
+    auto_hide.set_window_presence(ipc_connected, has_windows);
 
     // Update pinned indicators
     for (slot, (running, focused, urgent, count)) in widgets
@@ -490,7 +822,7 @@ fn refresh_ui(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
         slots.clear();
         let cfg = state.borrow().config.clone();
         for app in new_apps {
-            let created = create_app_slot(&app, &cfg, state);
+            let created = create_app_slot(&app, &cfg, state, auto_hide);
             widgets.unpinned_box.append(&created.container);
             slots.push(AppSlotWidgets {
                 app,
@@ -522,16 +854,13 @@ fn refresh_ui(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
     }
 
     if let Some(ref btn) = widgets.back_button {
-        btn.set_sensitive(
-            ipc_connected
-                || !matches!(
-                    state.borrow().config.back_action,
-                    crate::config::BackAction::FocusPrevious
-                        | crate::config::BackAction::ColumnLeft
-                ),
+        let needs_ipc = matches!(
+            back_action,
+            BackAction::FocusPrevious | BackAction::ColumnLeft
         );
+        btn.set_sensitive(ipc_connected || !needs_ipc);
         if show_tooltips {
-            btn.set_tooltip_text(Some(back_label));
+            btn.set_tooltip_text(Some(back_action.label()));
         }
     }
 
@@ -750,7 +1079,7 @@ fn install_css(config: &Config, custom_css_path: Option<&Path>) -> CssProvider {
     let prefer_dark = Settings::default()
         .map(|s| s.is_gtk_application_prefer_dark_theme())
         .unwrap_or(true);
-    let is_dark = style::resolve_is_dark(config.theme, prefer_dark);
+    let is_dark = style::resolve_is_dark(config, prefer_dark);
 
     let provider = CssProvider::new();
     provider.load_from_string(&style::generate_css(config, is_dark));
@@ -775,13 +1104,39 @@ fn install_css(config: &Config, custom_css_path: Option<&Path>) -> CssProvider {
     provider
 }
 
-fn find_monitor_by_connector(connector: &str) -> Option<gdk::Monitor> {
+fn find_monitor(spec: &str) -> Option<gdk::Monitor> {
     let display = gdk::Display::default()?;
     let monitors = display.monitors();
+    let spec_lower = spec.to_ascii_lowercase();
+
+    // First pass: exact connector name match (case-insensitive, e.g. "eDP-1", "HDMI-A-1").
     for idx in 0..monitors.n_items() {
         if let Some(obj) = monitors.item(idx) {
             if let Ok(monitor) = obj.downcast::<gdk::Monitor>() {
-                if monitor.connector().as_deref() == Some(connector) {
+                if monitor
+                    .connector()
+                    .map(|c| c.eq_ignore_ascii_case(spec))
+                    .unwrap_or(false)
+                {
+                    return Some(monitor);
+                }
+            }
+        }
+    }
+
+    // Second pass: model/description substring match.
+    for idx in 0..monitors.n_items() {
+        if let Some(obj) = monitors.item(idx) {
+            if let Ok(monitor) = obj.downcast::<gdk::Monitor>() {
+                let model_hit = monitor
+                    .model()
+                    .map(|m| m.to_ascii_lowercase().contains(&spec_lower))
+                    .unwrap_or(false);
+                let desc_hit = monitor
+                    .description()
+                    .map(|d| d.to_ascii_lowercase().contains(&spec_lower))
+                    .unwrap_or(false);
+                if model_hit || desc_hit {
                     return Some(monitor);
                 }
             }

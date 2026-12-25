@@ -2,18 +2,32 @@
 # iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
 
 # Layout & appearance
-icon_size = 48
+icon_size = 48            # logical pixels (24..=128)
 padding_x = 14
 padding_y = 10
 item_spacing = 8
 margin_bottom = 12
 corner_radius = 26
-opacity = 0.72
+# bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
+opacity = 0.72            # applied when bg_color is unset or has no alpha
 theme = "auto"            # "auto" | "dark" | "light"
 layer = "top"             # "top" | "overlay"
-exclusive_zone = false    # true reserves space above the dock in niri
+exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140
-# monitor = "eDP-1"       # uncomment to pin to a specific output
+# monitor = "eDP-1"       # run `idock --list-monitors` to find connector names
+
+# Auto-hide (hover bottom edge, tap handle, or swipe up to reveal; swipe down to hide)
+auto_hide = true
+auto_hide_delay_ms = 650
+auto_hide_trigger_height = 10
+auto_hide_trigger_width = 220
+auto_hide_show_handle = true
+auto_hide_keep_visible_when_empty = true
+
+# Touch compatibility
+touch_mode = true         # larger tap targets, long-press menus, swipe gestures
+touch_min_target = 48     # minimum button size in logical pixels (36..=96)
+long_press_ms = 450       # hold duration to open app menu on touchscreen
 
 # Visibility options
 show_tooltips = true
