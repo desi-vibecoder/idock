@@ -163,6 +163,9 @@ pub struct Config {
     pub opacity: f64,
     /// Visual theme: "auto", "dark", or "light".
     pub theme: ThemeMode,
+    /// Optional GTK icon theme (icon pack) name override, e.g. "Papirus-Dark".
+    /// When unset, auto-detects from GTK4/GTK3/KDE/gsettings.
+    pub icon_theme: Option<String>,
     /// Wayland layer-shell layer: "top" or "overlay".
     pub layer: LayerMode,
     /// Reserve space so niri tiles windows above the dock instead of behind it.
@@ -295,6 +298,7 @@ impl Default for Config {
             bg_color: None,
             opacity: 0.72,
             theme: ThemeMode::Auto,
+            icon_theme: None,
             layer: LayerMode::Top,
             exclusive_zone: false,
             monitor: None,
@@ -559,6 +563,7 @@ corner_radius = 26
 # bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
 opacity = 0.72            # applied when bg_color is unset or has no alpha
 theme = "auto"            # "auto" | "dark" | "light"
+# icon_theme = "Papirus-Dark" # override GTK icon pack (auto-detected if unset)
 layer = "top"             # "top" | "overlay"
 exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140
@@ -644,6 +649,7 @@ mod tests {
     fn partial_toml_uses_defaults() {
         let toml = r##"
 icon_size = 56
+icon_theme = "Papirus-Dark"
 bg_color = "#1e1e2e"
 monitor = "HDMI-A-1"
 auto_hide = false
@@ -653,6 +659,7 @@ back_action = "alt-left"
 "##;
         let parsed = Config::from_toml_str(toml).unwrap();
         assert_eq!(parsed.icon_size, 56);
+        assert_eq!(parsed.icon_theme.as_deref(), Some("Papirus-Dark"));
         assert_eq!(parsed.bg_color.as_deref(), Some("#1e1e2e"));
         assert_eq!(parsed.monitor.as_deref(), Some("HDMI-A-1"));
         assert!(!parsed.auto_hide);

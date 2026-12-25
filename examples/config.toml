@@ -14,6 +14,7 @@ corner_radius = 26
 # bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
 opacity = 0.72            # applied when bg_color is unset or has no alpha
 theme = "auto"            # "auto" | "dark" | "light"
+# icon_theme = "Papirus-Dark" # override GTK icon pack (auto-detected if unset)
 layer = "top"             # "top" | "overlay"
 exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140

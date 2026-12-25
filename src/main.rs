@@ -23,6 +23,7 @@ struct CliArgs {
     icon_size: Option<i32>,
     max_width: Option<i32>,
     bg_color: Option<String>,
+    icon_theme: Option<String>,
     auto_hide: Option<bool>,
     touch_mode: Option<bool>,
     fit_to_screen: Option<bool>,
@@ -92,6 +93,12 @@ fn parse_args() -> Result<CliArgs, String> {
                     .ok_or_else(|| format!("missing color value for {arg}"))?;
                 parsed.bg_color = Some(value);
             }
+            "--icon-theme" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing icon theme name for {arg}"))?;
+                parsed.icon_theme = Some(value);
+            }
             other => {
                 return Err(format!(
                     "unknown argument: {other} (run with --help for usage)"
@@ -117,6 +124,7 @@ OPTIONS:
     -m, --monitor <NAME>       Display connector or model substring (overrides config)
         --list-monitors        List connected displays from niri IPC and exit
         --icon-size <PX>       Icon size in logical pixels, 20..=128 (overrides config)
+        --icon-theme <NAME>    GTK icon theme (icon pack) name (overrides config)
         --max-width <PX>       Max dock width in logical pixels, 160..=4096
         --fit-to-screen        Auto-fit dock to target display width (overrides config)
         --no-fit-to-screen     Disable automatic screen-width fitting
@@ -216,6 +224,9 @@ fn main() -> ExitCode {
     }
     if let Some(bg_color) = cli.bg_color {
         config.bg_color = (!bg_color.trim().is_empty()).then_some(bg_color);
+    }
+    if let Some(icon_theme) = cli.icon_theme {
+        config.icon_theme = (!icon_theme.trim().is_empty()).then_some(icon_theme);
     }
     if let Some(auto_hide) = cli.auto_hide {
         config.auto_hide = auto_hide;

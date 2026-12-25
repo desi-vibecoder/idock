@@ -16,7 +16,7 @@ An **iPadOS-style floating dock** built in **Rust** with **GTK4** and **gtk4-lay
 - **Touch-compatible** — generous minimum tap targets (`touch_min_target = 48`), long-press context menus (`GestureLongPress`), tap/swipe-up to reveal from the bottom indicator bar, swipe-down on the dock to hide, and touch-friendly popover rows.
 - **Auto-hide** — slides away smoothly after `auto_hide_delay_ms`, shrinking to a subtle iPadOS home-indicator grabber strip so apps underneath keep full click/touch access. Stays visible while hovering, holding a menu or app drawer open, or when no windows are open on niri (`auto_hide_keep_visible_when_empty = true`).
 - **Display selection & hotplug** — pin `idock` to a specific monitor by connector (`eDP-1`, `HDMI-A-1`) or model substring via `monitor = "..."` or `-m / --monitor`. List outputs with `idock --list-monitors`. Automatically moves onto the configured monitor when hot-plugged.
-- **Configurable icon size & background color** — tune `icon_size` (`20..=128`), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
+- **Configurable icon size, icon pack & background color** — tune `icon_size` (`20..=128`), `icon_theme` (or `--icon-theme`; auto-detects from GTK4, GTK3, KDE `kdeglobals`, or `gsettings` when unset, checking icon packs before absolute `.desktop` icon paths), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
 - **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
 - **Right: App Drawer, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
   - **App Drawer (`⠿`, toggle with `show_app_drawer = true`)** — opens a full-display `Overlay` launcher listing all visible installed `.desktop` applications with live search, kinetic touch scrolling, and Enter-to-launch; dismiss with `×`, `Escape`, or tapping empty space.
@@ -99,6 +99,7 @@ fit_to_screen = true
 bg_color = "#1e1e2e"
 opacity = 0.78
 theme = "auto"            # adapts foreground contrast to bg_color luminance
+# icon_theme = "Papirus-Dark" # override GTK icon pack (auto-detected if unset)
 
 # Auto-hide
 auto_hide = true
@@ -157,6 +158,7 @@ niri msg windows
 -m, --monitor <NAME>       Display connector or model substring (overrides config)
     --list-monitors        List connected displays from niri IPC and exit
     --icon-size <PX>       Icon size in logical pixels, 20..=128 (overrides config)
+    --icon-theme <NAME>    GTK icon theme (icon pack) name (overrides config)
     --max-width <PX>       Max dock width in logical pixels, 160..=4096
     --fit-to-screen        Auto-fit dock to target display width (overrides config)
     --no-fit-to-screen     Disable automatic screen-width fitting

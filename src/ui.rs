@@ -506,6 +506,7 @@ impl AutoHideController {
 }
 
 pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathBuf>) {
+    apply_icon_theme(&config);
     let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
     let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
 
@@ -1556,38 +1557,245 @@ fn create_separator() -> GtkBox {
     sep
 }
 
+fn apply_icon_theme(config: &Config) {
+    let extra_paths = extra_icon_search_paths();
+    let mut all_paths = extra_paths.clone();
+
+    if let Some(display) = gdk::Display::default() {
+        let theme = gtk4::IconTheme::for_display(&display);
+        let existing = theme.search_path();
+        for dir in &extra_paths {
+            if dir.is_dir() && !existing.iter().any(|p| p == dir) {
+                theme.add_search_path(dir);
+            }
+        }
+        all_paths = theme.search_path();
+    }
+
+    let Some(settings) = Settings::default() else {
+        return;
+    };
+
+    if let Some(requested) = config
+        .icon_theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !all_paths
+            .iter()
+            .any(|dir| dir.join(requested).join("index.theme").is_file())
+        {
+            eprintln!(
+                "idock: warning: icon theme '{requested}' not found in GTK icon search paths"
+            );
+        }
+        settings.set_gtk_icon_theme_name(Some(requested));
+        return;
+    }
+
+    let current = settings.gtk_icon_theme_name();
+    let current_is_default = current
+        .as_deref()
+        .map(is_default_icon_theme)
+        .unwrap_or(true);
+    if !current_is_default {
+        return;
+    }
+
+    if let Some(detected) = detect_icon_theme() {
+        settings.set_gtk_icon_theme_name(Some(&detected));
+    }
+}
+
+fn extra_icon_search_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(xdg_data_home) = std::env::var("XDG_DATA_HOME") {
+        if !xdg_data_home.trim().is_empty() {
+            paths.push(PathBuf::from(xdg_data_home).join("icons"));
+        }
+    } else if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            let home_path = PathBuf::from(home);
+            paths.push(home_path.join(".local/share/icons"));
+            paths.push(home_path.join(".icons"));
+            paths.push(home_path.join(".local/share/flatpak/exports/share/icons"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            let legacy = PathBuf::from(home).join(".icons");
+            if !paths.iter().any(|p| p == &legacy) {
+                paths.push(legacy);
+            }
+        }
+    }
+    if let Ok(xdg_data_dirs) = std::env::var("XDG_DATA_DIRS") {
+        for base in xdg_data_dirs.split(':').filter(|p| !p.trim().is_empty()) {
+            paths.push(PathBuf::from(base).join("icons"));
+        }
+    } else {
+        paths.push(PathBuf::from("/usr/local/share/icons"));
+        paths.push(PathBuf::from("/usr/share/icons"));
+    }
+    paths.push(PathBuf::from("/var/lib/flatpak/exports/share/icons"));
+    paths.push(PathBuf::from("/usr/share/pixmaps"));
+    paths
+}
+
+fn is_default_icon_theme(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty() || trimmed == "Adwaita" || trimmed == "hicolor"
+}
+
+fn detect_icon_theme() -> Option<String> {
+    let config_root = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        });
+
+    if let Some(root) = config_root {
+        // Explicit GTK4 config always wins, even if it chooses Adwaita.
+        if let Ok(contents) = std::fs::read_to_string(root.join("gtk-4.0/settings.ini")) {
+            if let Some(theme) = parse_ini_value(&contents, "Settings", "gtk-icon-theme-name") {
+                return (!theme.is_empty()).then_some(theme);
+            }
+        }
+
+        // Fall back to GTK3 or KDE settings when GTK4 has no explicit icon theme (common on niri).
+        if let Ok(contents) = std::fs::read_to_string(root.join("gtk-3.0/settings.ini")) {
+            if let Some(theme) = parse_ini_value(&contents, "Settings", "gtk-icon-theme-name") {
+                if !is_default_icon_theme(&theme) {
+                    return Some(theme);
+                }
+            }
+        }
+        if let Ok(contents) = std::fs::read_to_string(root.join("kdeglobals")) {
+            if let Some(theme) = parse_ini_value(&contents, "Icons", "Theme") {
+                if !is_default_icon_theme(&theme) {
+                    return Some(theme);
+                }
+            }
+        }
+    }
+
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "icon-theme"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let cleaned = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    (!is_default_icon_theme(cleaned)).then(|| cleaned.to_string())
+}
+
+fn parse_ini_value(content: &str, section: &str, key: &str) -> Option<String> {
+    let mut in_section = false;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line[1..line.len() - 1].trim() == section;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() == key {
+            let cleaned = v.trim().trim_matches('"').trim_matches('\'').trim();
+            return (!cleaned.is_empty()).then(|| cleaned.to_string());
+        }
+    }
+    None
+}
+
+fn strip_icon_extension(name: &str) -> &str {
+    for ext in [".png", ".svg", ".xpm", ".ico"] {
+        if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
+fn push_unique(out: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !out.iter().any(|c| c == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn push_icon_variants(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let stem = strip_icon_extension(trimmed);
+    push_unique(out, trimmed);
+    push_unique(out, stem);
+    let lower = stem.to_ascii_lowercase();
+    push_unique(out, &lower);
+    if let Some(tail) = stem.rsplit('.').next() {
+        if tail != stem {
+            push_unique(out, tail);
+            push_unique(out, &tail.to_ascii_lowercase());
+        }
+    }
+}
+
+fn icon_lookup_candidates(app: &ResolvedApp) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(ref icon) = app.icon {
+        let path = Path::new(icon);
+        if path.is_absolute() {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                push_icon_variants(&mut candidates, stem);
+            }
+        } else {
+            push_icon_variants(&mut candidates, icon);
+        }
+    }
+    if let Some(ref desktop_id) = app.desktop_id {
+        push_icon_variants(&mut candidates, desktop_id);
+    }
+    for aid in &app.match_app_ids {
+        push_icon_variants(&mut candidates, aid);
+    }
+    candidates
+}
+
 pub(crate) fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
+    // Check the active GTK icon theme first so icon packs can override absolute .desktop paths.
+    if let Some(display) = gdk::Display::default() {
+        let theme = gtk4::IconTheme::for_display(&display);
+        for candidate in icon_lookup_candidates(app) {
+            if theme.has_icon(&candidate) {
+                let img = Image::from_icon_name(&candidate);
+                img.set_pixel_size(icon_size);
+                return AppIconWidget::Image(img);
+            }
+        }
+    }
+
     if let Some(ref icon_spec) = app.icon {
         let path = Path::new(icon_spec);
         if path.is_absolute() && path.is_file() {
             let img = Image::from_file(path);
             img.set_pixel_size(icon_size);
             return AppIconWidget::Image(img);
-        }
-    }
-
-    if let Some(display) = gdk::Display::default() {
-        let theme = gtk4::IconTheme::for_display(&display);
-        let mut candidates: Vec<String> = Vec::new();
-        if let Some(ref icon) = app.icon {
-            candidates.push(icon.clone());
-            candidates.push(icon.to_ascii_lowercase());
-        }
-        if let Some(ref desktop_id) = app.desktop_id {
-            candidates.push(desktop_id.clone());
-            candidates.push(desktop_id.to_ascii_lowercase());
-        }
-        for aid in &app.match_app_ids {
-            candidates.push(aid.clone());
-            candidates.push(aid.to_ascii_lowercase());
-        }
-
-        for candidate in candidates {
-            if !candidate.is_empty() && theme.has_icon(&candidate) {
-                let img = Image::from_icon_name(&candidate);
-                img.set_pixel_size(icon_size);
-                return AppIconWidget::Image(img);
-            }
         }
     }
 
@@ -1896,5 +2104,57 @@ mod tests {
         assert_eq!(p.on_button_release(1_000), None);
         assert!(p.should_stay_visible());
         assert_eq!(p.on_pointer_leave(1_500), Some(650));
+    }
+
+    #[test]
+    fn parses_icon_theme_from_gtk_and_kde_ini() {
+        let gtk_ini = "\
+# comment
+[Settings]
+gtk-theme-name=Adwaita-dark
+gtk-icon-theme-name = \"Papirus-Dark\"
+";
+        assert_eq!(
+            parse_ini_value(gtk_ini, "Settings", "gtk-icon-theme-name").as_deref(),
+            Some("Papirus-Dark")
+        );
+
+        let kde_ini = "\
+[General]
+ColorScheme=BreezeDark
+
+[Icons]
+Theme=Tela-circle-dark
+";
+        assert_eq!(
+            parse_ini_value(kde_ini, "Icons", "Theme").as_deref(),
+            Some("Tela-circle-dark")
+        );
+        assert_eq!(parse_ini_value(kde_ini, "Settings", "Theme"), None);
+        assert!(is_default_icon_theme("Adwaita"));
+        assert!(is_default_icon_theme("hicolor"));
+        assert!(is_default_icon_theme(" "));
+        assert!(!is_default_icon_theme("Papirus-Dark"));
+    }
+
+    #[test]
+    fn expands_icon_candidates_for_paths_extensions_and_reverse_dns() {
+        let app = ResolvedApp {
+            key: "test".into(),
+            desktop_id: Some("org.gnome.Nautilus".into()),
+            name: "Files".into(),
+            icon: Some("/usr/share/pixmaps/MyApp.png".into()),
+            command: vec!["nautilus".into()],
+            terminal: false,
+            match_app_ids: vec!["org.mozilla.firefox.svg".into()],
+            pinned: true,
+        };
+        let cands = icon_lookup_candidates(&app);
+        assert_eq!(cands[0], "MyApp");
+        assert_eq!(cands[1], "myapp");
+        assert!(cands.contains(&"org.gnome.Nautilus".to_string()));
+        assert!(cands.contains(&"nautilus".to_string()));
+        assert!(cands.contains(&"org.mozilla.firefox".to_string()));
+        assert!(cands.contains(&"firefox".to_string()));
     }
 }
