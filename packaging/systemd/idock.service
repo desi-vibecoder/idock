@@ -1,0 +1,14 @@
+[Unit]
+Description=idock - iPadOS-style floating dock for niri
+Documentation=https://github.com/desi-vibecoder/idock
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/idock
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

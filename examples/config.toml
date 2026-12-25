@@ -1,0 +1,64 @@
+# idock configuration (~/.config/idock/config.toml)
+# iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
+
+# Layout & appearance
+icon_size = 48
+padding_x = 14
+padding_y = 10
+item_spacing = 8
+margin_bottom = 12
+corner_radius = 26
+opacity = 0.72
+theme = "auto"            # "auto" | "dark" | "light"
+layer = "top"             # "top" | "overlay"
+exclusive_zone = false    # true reserves space above the dock in niri
+animation_duration_ms = 140
+# monitor = "eDP-1"       # uncomment to pin to a specific output
+
+# Visibility options
+show_tooltips = true
+show_running_dots = true
+show_unpinned_running = false
+show_back_button = true
+show_close_button = true
+
+# Right-side Back button behavior:
+# - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)
+# - "alt-left"       : send Alt+Left via wtype/ydotool/dotool for browser/app navigation
+# - "xf86-back"      : send XF86Back via wtype/ydotool/dotool
+# - "column-left"    : focus the column to the left in niri
+# - "command"        : run `back_command`
+back_action = "focus-previous"
+back_fallback_to_previous_window = true
+# back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
+
+# Optional terminal emulator for Terminal=true desktop entries
+# terminal = "foot"
+
+# Pinned applications shown on the left side of the dock
+[[pinned]]
+desktop_id = "firefox"
+name = "Firefox"
+icon = "firefox"
+app_id = "firefox"
+
+[[pinned]]
+desktop_id = "org.gnome.Nautilus"
+name = "Files"
+icon = "system-file-manager"
+app_id = "org.gnome.Nautilus"
+match_app_ids = ["nautilus"]
+
+[[pinned]]
+desktop_id = "foot"
+name = "Terminal"
+icon = "utilities-terminal"
+app_id = "foot"
+match_app_ids = ["Alacritty", "kitty"]
+
+[[pinned]]
+desktop_id = "code"
+name = "Code"
+icon = "visual-studio-code"
+app_id = "code"
+match_app_ids = ["Code", "code-oss"]

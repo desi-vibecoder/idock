@@ -1,0 +1,47 @@
+# Maintainer: desi-vibecoder
+pkgname=idock
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="iPadOS-style floating dock for niri Wayland compositor"
+arch=('x86_64' 'aarch64')
+url="https://github.com/desi-vibecoder/idock"
+license=('MIT')
+depends=('gtk4' 'gtk4-layer-shell' 'glib2' 'glibc')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+    'niri: Wayland compositor providing window tracking and close/focus IPC'
+    'wtype: Wayland virtual keyboard tool for back_action = "alt-left" / "xf86-back"'
+    'ydotool: Alternative key injection backend for back_action'
+    'dotool: Alternative key injection backend for back_action'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo test --frozen --release
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+    install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 "examples/config.toml" "$pkgdir/usr/share/doc/$pkgname/config.toml"
+    install -Dm644 "packaging/niri/idock.kdl" "$pkgdir/usr/share/doc/$pkgname/idock.kdl"
+    install -Dm644 "packaging/systemd/idock.service" "$pkgdir/usr/lib/systemd/user/idock.service"
+}

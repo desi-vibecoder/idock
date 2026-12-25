@@ -1,0 +1,10 @@
+// Add this snippet to ~/.config/niri/config.kdl
+
+spawn-at-startup "idock"
+
+layer-rule {
+    match namespace="^idock$"
+    // Place idock cleanly above wallpaper and below popups if desired.
+    // Adjust geometry-corner-radius if you enable compositor blur/shadow forks.
+    geometry-corner-radius 26
+}
