@@ -3,22 +3,24 @@
 An **iPadOS-style floating dock** built in **Rust** with **GTK4** and **gtk4-layer-shell** for the **niri** Wayland compositor on **Arch Linux (`x86_64`)** and **Arch Linux ARM (`aarch64`)**.
 
 ```
-╭─────────────────────────────────────────────────────────╮
-│  [Firefox]  [Files]  [Terminal]  [Code]   │   ‹     ×   │
-│      ▬         •                                        │
-╰─────────────────────────────────────────────────────────╯
-   Left: Pinned apps (running dot / pill)    Right: Back & Close
+╭─────────────────────────────────────────────────────────────────╮
+│  [Firefox]  [Files]  [Terminal]  [Code]   │   ⠿     ‹     ×     │
+│      ▬         •                                                │
+╰─────────────────────────────────────────────────────────────────╯
+   Left: Pinned apps (running dot / pill)    Right: Drawer, Back & Close
 ```
 
 ## Features
 
 - **iPadOS frosted-glass floating pill** — rounded translucent dock anchored bottom-center with soft shadow, top specular edge, smooth hover/tap animations, and automatic dark/light theme support.
 - **Touch-compatible** — generous minimum tap targets (`touch_min_target = 48`), long-press context menus (`GestureLongPress`), tap/swipe-up to reveal from the bottom indicator bar, swipe-down on the dock to hide, and touch-friendly popover rows.
-- **Auto-hide** — slides away smoothly after `auto_hide_delay_ms`, shrinking to a subtle iPadOS home-indicator grabber strip so apps underneath keep full click/touch access. Stays visible while hovering, holding a menu open, or when no windows are open on niri (`auto_hide_keep_visible_when_empty = true`).
+- **Auto-hide** — slides away smoothly after `auto_hide_delay_ms`, shrinking to a subtle iPadOS home-indicator grabber strip so apps underneath keep full click/touch access. Stays visible while hovering, holding a menu or app drawer open, or when no windows are open on niri (`auto_hide_keep_visible_when_empty = true`).
 - **Display selection & hotplug** — pin `idock` to a specific monitor by connector (`eDP-1`, `HDMI-A-1`) or model substring via `monitor = "..."` or `-m / --monitor`. List outputs with `idock --list-monitors`. Automatically moves onto the configured monitor when hot-plugged.
-- **Configurable icon size & background color** — tune `icon_size` (`24..=128`), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
+- **Configurable icon size & background color** — tune `icon_size` (`20..=128`), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
 - **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
-- **Right: Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
+- **Right: App Drawer, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
+  - **App Drawer (`⠿`, toggle with `show_app_drawer = true`)** — opens a full-display `Overlay` launcher listing all visible installed `.desktop` applications with live search, kinetic touch scrolling, and Enter-to-launch; dismiss with `×`, `Escape`, or tapping empty space.
+  - **Close (`×`)** — closes the active window on tap/click. **Press and hold `×`** (touch or mouse) to trigger niri's exit (`Action::Quit`; works even with no windows open — set `quit_skip_confirmation = true` to skip niri's confirmation dialog on keyboardless touchscreens).
 - **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions.
 
 ## Dependencies

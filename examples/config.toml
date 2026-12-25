@@ -36,8 +36,10 @@ long_press_ms = 450       # hold duration to open app menu on touchscreen
 show_tooltips = true
 show_running_dots = true
 show_unpinned_running = false
+show_app_drawer = true
 show_back_button = true
 show_close_button = true
+quit_skip_confirmation = false # set true to skip niri exit confirmation dialog
 
 # Right-side Back button behavior:
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)

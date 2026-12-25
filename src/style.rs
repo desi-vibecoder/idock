@@ -89,7 +89,9 @@ pub fn compute_layout(
         (_, _, None) => None,
     };
 
-    let action_count = i32::from(config.show_back_button) + i32::from(config.show_close_button);
+    let action_count = i32::from(config.show_app_drawer)
+        + i32::from(config.show_back_button)
+        + i32::from(config.show_close_button);
     let has_sep = action_count > 0 && (app_count > 0 || config.show_unpinned_running);
 
     let mut icon_size = config.icon_size;
@@ -509,6 +511,17 @@ button.idock-close-btn:active {{
     color: {close_hover_fg};
 }}
 
+button.idock-close-btn.no-window {{
+    color: {disabled_fg};
+    opacity: 0.72;
+}}
+
+button.idock-close-btn.no-window:hover,
+button.idock-close-btn.no-window:active {{
+    color: {close_hover_fg};
+    opacity: 1.0;
+}}
+
 button.idock-action-btn:disabled {{
     color: {disabled_fg};
     opacity: 0.65;
@@ -576,7 +589,110 @@ tooltip.background {{
     border-radius: 10px;
     padding: 4px 10px;
 }}
+
+window.idock-drawer-window,
+window.idock-drawer-window.background {{
+    background-color: {drawer_bg};
+    border: none;
+    box-shadow: none;
+}}
+
+.idock-drawer-content {{
+    padding: {drawer_pad_y}px {drawer_pad_x}px;
+}}
+
+.idock-drawer-header {{
+    margin-bottom: 14px;
+}}
+
+entry.idock-drawer-search {{
+    background-color: {drawer_search_bg};
+    color: {popover_fg};
+    border: 1px solid {popover_border};
+    border-radius: 999px;
+    min-height: 44px;
+    padding: 0 14px;
+    box-shadow: none;
+}}
+
+entry.idock-drawer-search:focus-within {{
+    border-color: {action_fg};
+}}
+
+button.idock-drawer-close-btn {{
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: {drawer_search_bg};
+    background-image: none;
+    border: 1px solid {popover_border};
+    color: {popover_fg};
+    box-shadow: none;
+}}
+
+button.idock-drawer-close-btn:hover,
+button.idock-drawer-close-btn:active {{
+    background-color: {close_hover_bg};
+    border-color: {close_hover_bg};
+    color: {close_hover_fg};
+}}
+
+scrolledwindow.idock-drawer-scroll,
+scrolledwindow.idock-drawer-scroll > viewport {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}}
+
+button.idock-drawer-tile {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 18px;
+    box-shadow: none;
+    padding: 10px 6px;
+    color: {popover_fg};
+    transition:
+        transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color {dur}ms ease;
+}}
+
+button.idock-drawer-tile:hover,
+button.idock-drawer-tile:focus {{
+    background-color: {item_hover};
+    transform: scale(1.04);
+}}
+
+button.idock-drawer-tile:active {{
+    background-color: {item_hover};
+    transform: scale(0.95);
+}}
+
+.idock-drawer-label {{
+    color: {popover_fg};
+    font-size: 12px;
+    margin-top: 6px;
+}}
+
+.idock-drawer-empty {{
+    color: {disabled_fg};
+    font-size: 15px;
+    padding: 40px 16px;
+}}
 "#,
+        drawer_bg = if is_dark {
+            "rgba(16, 16, 22, 0.90)"
+        } else {
+            "rgba(244, 245, 250, 0.92)"
+        },
+        drawer_search_bg = if is_dark {
+            "rgba(255, 255, 255, 0.11)"
+        } else {
+            "rgba(255, 255, 255, 0.72)"
+        },
+        drawer_pad_y = if layout.is_compact { 18 } else { 32 },
+        drawer_pad_x = if layout.is_compact { 12 } else { 36 },
         outer_top = outer_top,
         outer_px = layout.outer_padding_x,
         margin_bottom = config.margin_bottom,
@@ -669,12 +785,16 @@ mod tests {
     #[test]
     fn fits_iphone_7_portrait_375px_and_caps_many_icons() {
         let cfg = Config::default();
+        let action_count = i32::from(cfg.show_app_drawer)
+            + i32::from(cfg.show_back_button)
+            + i32::from(cfg.show_close_button);
+        assert_eq!(action_count, 3);
         let layout = compute_layout(&cfg, Some(375), 4);
         assert!(layout.is_compact);
         assert!(
-            layout.estimated_total_width(4, 2, true) <= 375,
+            layout.estimated_total_width(4, action_count, true) <= 375,
             "expected <= 375px, got {}px (icon_size={}, touch_action={})",
-            layout.estimated_total_width(4, 2, true),
+            layout.estimated_total_width(4, action_count, true),
             layout.icon_size,
             layout.action_btn_size
         );
@@ -689,7 +809,7 @@ mod tests {
         let capped_total = tiny.chrome_width()
             + tiny.apps_max_width
             + tiny.sep_width(true)
-            + tiny.actions_width(2);
+            + tiny.actions_width(action_count);
         assert!(
             capped_total <= 250,
             "expected capped dock <= 250px, got {capped_total}px"

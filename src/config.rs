@@ -194,10 +194,14 @@ pub struct Config {
     pub show_running_dots: bool,
     /// Show unpinned running apps between pinned apps and the right action buttons.
     pub show_unpinned_running: bool,
+    /// Show the full-display App Drawer button on the dock.
+    pub show_app_drawer: bool,
     /// Show the Back button on the right side of the dock.
     pub show_back_button: bool,
     /// Show the Close Active Window button on the right side of the dock.
     pub show_close_button: bool,
+    /// Skip niri's confirmation dialog when press-and-holding the Close button to exit niri.
+    pub quit_skip_confirmation: bool,
     /// Behavior when pressing the Back button.
     pub back_action: BackAction,
     /// Custom command executed when `back_action = "command"`.
@@ -306,8 +310,10 @@ impl Default for Config {
             show_tooltips: true,
             show_running_dots: true,
             show_unpinned_running: false,
+            show_app_drawer: true,
             show_back_button: true,
             show_close_button: true,
+            quit_skip_confirmation: false,
             back_action: BackAction::FocusPrevious,
             back_command: Vec::new(),
             back_fallback_to_previous_window: true,
@@ -575,8 +581,10 @@ long_press_ms = 450       # hold duration to open app menu on touchscreen
 show_tooltips = true
 show_running_dots = true
 show_unpinned_running = false
+show_app_drawer = true
 show_back_button = true
 show_close_button = true
+quit_skip_confirmation = false # set true to skip niri exit confirmation dialog
 
 # Right-side Back button behavior:
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)

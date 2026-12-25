@@ -1,6 +1,7 @@
 use crate::actions;
 use crate::config::{BackAction, Config, LayerMode, ThemeMode};
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
+use crate::drawer::AppDrawer;
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
 use crate::style::{self, EffectiveLayout};
 use gtk4::gdk;
@@ -35,13 +36,13 @@ struct DockState {
     unpinned_signature: Vec<String>,
 }
 
-enum AppIconWidget {
+pub(crate) enum AppIconWidget {
     Image(Image),
     Vector(DrawingArea),
 }
 
 impl AppIconWidget {
-    fn widget(&self) -> &gtk4::Widget {
+    pub(crate) fn widget(&self) -> &gtk4::Widget {
         match self {
             AppIconWidget::Image(img) => img.upcast_ref(),
             AppIconWidget::Vector(area) => area.upcast_ref(),
@@ -76,6 +77,7 @@ struct DockWidgets {
     unpinned_slots: Rc<RefCell<Vec<AppSlotWidgets>>>,
     apps_scroll: ScrolledWindow,
     actions_box: GtkBox,
+    drawer_icon: Option<DrawingArea>,
     back_button: Option<Button>,
     back_icon: Option<DrawingArea>,
     close_button: Option<Button>,
@@ -650,8 +652,8 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     apps_scroll.set_visible(!pinned_apps.is_empty());
     pill.append(&apps_scroll);
 
-    // Right: Back and Close Active Window action buttons
-    let has_actions = config.show_back_button || config.show_close_button;
+    // Right: App Drawer, Back, and Close Active Window action buttons
+    let has_actions = config.show_app_drawer || config.show_back_button || config.show_close_button;
     if has_actions && (!pinned_apps.is_empty() || config.show_unpinned_running) {
         pill.append(&create_separator());
     }
@@ -661,6 +663,42 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     actions_box.set_valign(Align::Center);
 
     let icon_draw_size = initial_layout.action_icon_size;
+    let app_drawer = AppDrawer::default();
+
+    let drawer_icon = if config.show_app_drawer {
+        let btn = Button::new();
+        btn.add_css_class("idock-action-btn");
+        btn.add_css_class("idock-drawer-btn");
+        btn.set_focusable(false);
+        let icon = create_vector_icon(icon_draw_size, draw_drawer_icon);
+        btn.set_child(Some(&icon));
+        if config.show_tooltips {
+            btn.set_tooltip_text(Some("App Drawer"));
+        }
+        let app_handle = app.clone();
+        let drawer_ref = app_drawer.clone();
+        let state_ref = Rc::clone(&state);
+        let hide_ref = Rc::clone(&auto_hide);
+        btn.connect_clicked(move |_| {
+            let (cfg, avail) = {
+                let st = state_ref.borrow();
+                (st.config.clone(), resolve_available_width(&st.config))
+            };
+            let hide_open = Rc::clone(&hide_ref);
+            let hide_close = Rc::clone(&hide_ref);
+            drawer_ref.toggle(
+                &app_handle,
+                &cfg,
+                avail,
+                move || hide_open.popover_opened(),
+                move || hide_close.popover_closed(),
+            );
+        });
+        actions_box.append(&btn);
+        Some(icon)
+    } else {
+        None
+    };
 
     let (back_button, back_icon) = if config.show_back_button {
         let btn = Button::new();
@@ -695,17 +733,39 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         let icon = create_vector_icon(icon_draw_size, draw_close_icon);
         btn.set_child(Some(&icon));
         if config.show_tooltips {
-            btn.set_tooltip_text(Some("Close Active Window"));
+            btn.set_tooltip_text(Some("Close Active Window (hold to exit niri)"));
         }
+
+        let suppress_close_click = Rc::new(Cell::new(false));
         let state_ref = Rc::clone(&state);
         let hide_ref = Rc::clone(&auto_hide);
+        let suppress_click = Rc::clone(&suppress_close_click);
         btn.connect_clicked(move |_| {
+            if suppress_click.replace(false) {
+                return;
+            }
             {
                 let st = state_ref.borrow();
-                actions::close_active_window(&st.tracker);
+                if st.tracker.focused_window().is_some() {
+                    actions::close_active_window(&st.tracker);
+                }
             }
             hide_ref.note_interaction_after_tap();
         });
+
+        // Press and hold the X button (touch or mouse) to exit niri.
+        let quit_hold = GestureLongPress::builder()
+            .delay_factor((f64::from(config.long_press_ms.max(650)) / 500.0).clamp(0.8, 4.0))
+            .build();
+        let skip_confirmation = config.quit_skip_confirmation;
+        let suppress_lp = Rc::clone(&suppress_close_click);
+        quit_hold.connect_pressed(move |gesture, _, _| {
+            suppress_lp.set(true);
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            actions::quit_niri(skip_confirmation);
+        });
+        btn.add_controller(quit_hold);
+
         actions_box.append(&btn);
         (Some(btn), Some(icon))
     } else {
@@ -820,6 +880,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         unpinned_slots: Rc::new(RefCell::new(Vec::new())),
         apps_scroll,
         actions_box,
+        drawer_icon,
         back_button,
         back_icon,
         close_button,
@@ -988,6 +1049,10 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
     for slot in widgets.unpinned_slots.borrow().iter() {
         slot.icon.set_size(new_layout.icon_size);
     }
+    if let Some(ref icon) = widgets.drawer_icon {
+        icon.set_content_width(new_layout.action_icon_size);
+        icon.set_content_height(new_layout.action_icon_size);
+    }
     if let Some(ref icon) = widgets.back_icon {
         icon.set_content_width(new_layout.action_icon_size);
         icon.set_content_height(new_layout.action_icon_size);
@@ -1038,7 +1103,7 @@ fn resolve_available_width(config: &Config) -> Option<i32> {
         .filter(|w| *w > 0)
 }
 
-fn apply_configured_monitor(
+pub(crate) fn apply_configured_monitor(
     window: &ApplicationWindow,
     monitor_spec: Option<&str>,
     warn_if_missing: bool,
@@ -1410,13 +1475,20 @@ fn refresh_ui(
     }
 
     if let Some(ref btn) = widgets.close_button {
-        let has_target = ipc_connected && focused_title.is_some();
-        btn.set_sensitive(has_target);
+        // Keep sensitive while IPC is connected so hold-to-exit works with no open windows.
+        btn.set_sensitive(ipc_connected);
+        if focused_title.is_some() {
+            btn.remove_css_class("no-window");
+        } else {
+            btn.add_css_class("no-window");
+        }
         if show_tooltips {
             let tip = match (ipc_connected, focused_title) {
-                (false, _) => "Close Active Window (waiting for niri IPC)".to_string(),
-                (true, Some(name)) => format!("Close {name}"),
-                (true, None) => "No active window".to_string(),
+                (false, _) => {
+                    "Close Active Window / Hold to exit niri (waiting for niri IPC)".to_string()
+                }
+                (true, Some(name)) => format!("Close {name} (hold to exit niri)"),
+                (true, None) => "No active window (hold to exit niri)".to_string(),
             };
             btn.set_tooltip_text(Some(&tip));
         }
@@ -1484,7 +1556,7 @@ fn create_separator() -> GtkBox {
     sep
 }
 
-fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
+pub(crate) fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
     if let Some(ref icon_spec) = app.icon {
         let path = Path::new(icon_spec);
         if path.is_absolute() && path.is_file() {
@@ -1522,7 +1594,7 @@ fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
     AppIconWidget::Vector(create_vector_icon(icon_size, draw_fallback_app_icon))
 }
 
-fn create_vector_icon<F>(size: i32, draw_fn: F) -> DrawingArea
+pub(crate) fn create_vector_icon<F>(size: i32, draw_fn: F) -> DrawingArea
 where
     F: Fn(&DrawingArea, &gtk4::cairo::Context, i32, i32) + 'static,
 {
@@ -1557,7 +1629,40 @@ fn draw_back_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, hei
     let _ = cr.stroke();
 }
 
-fn draw_close_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+fn draw_drawer_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let side = w.min(h);
+    let cell = side * 0.17;
+    let gap = side * 0.105;
+    let grid = cell * 3.0 + gap * 2.0;
+    let start_x = (w - grid) / 2.0;
+    let start_y = (h - grid) / 2.0;
+    let radius = cell * 0.28;
+
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    for row in 0..3 {
+        for col in 0..3 {
+            let x = start_x + col as f64 * (cell + gap);
+            let y = start_y + row as f64 * (cell + gap);
+            rounded_rect(cr, x, y, cell, cell, radius);
+            let _ = cr.fill();
+        }
+    }
+}
+
+pub(crate) fn draw_close_icon(
+    area: &DrawingArea,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
     let fg = area.color();
     let w = width as f64;
     let h = height as f64;
@@ -1594,21 +1699,16 @@ fn draw_fallback_app_icon(_area: &DrawingArea, cr: &gtk4::cairo::Context, width:
     cr.set_line_width(1.2);
     let _ = cr.stroke();
 
-    let cell = rw * 0.22;
-    let gap = rw * 0.10;
-    let start_x = pad + (rw - (cell * 2.0 + gap)) / 2.0;
-    let start_y = pad + (rh - (cell * 2.0 + gap)) / 2.0;
-    let positions = [
-        (start_x, start_y, 0.90),
-        (start_x + cell + gap, start_y, 0.62),
-        (start_x, start_y + cell + gap, 0.62),
-        (start_x + cell + gap, start_y + cell + gap, 0.90),
-    ];
-    for (x, y, alpha) in positions {
-        rounded_rect(cr, x, y, cell, cell, cell * 0.28);
-        cr.set_source_rgba(0.97, 0.98, 1.0, alpha);
-        let _ = cr.fill();
-    }
+    // Single minimal emblem so missing app icons cannot be mistaken for the App Drawer grid.
+    let cx = w / 2.0;
+    let cy = h / 2.0;
+    let outer_r = rw.min(rh) * 0.24;
+    cr.arc(cx, cy, outer_r, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.96, 0.97, 1.0, 0.28);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.96, 0.97, 1.0, 0.88);
+    cr.set_line_width((rw.min(rh) * 0.05).clamp(1.2, 2.2));
+    let _ = cr.stroke();
 }
 
 fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {

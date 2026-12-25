@@ -1,6 +1,7 @@
 mod actions;
 mod config;
 mod desktop;
+mod drawer;
 mod niri;
 mod style;
 mod ui;

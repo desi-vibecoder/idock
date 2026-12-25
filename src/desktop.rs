@@ -209,6 +209,44 @@ pub fn find_desktop_entry<'a>(
     })
 }
 
+pub fn list_launchable_apps(entries: &HashMap<String, DesktopEntry>) -> Vec<ResolvedApp> {
+    let mut apps: Vec<ResolvedApp> = entries
+        .values()
+        .filter(|entry| !entry.hidden && !entry.no_display)
+        .filter_map(|entry| {
+            let exec = entry.exec.as_deref()?;
+            let command = parse_exec_command(exec);
+            if command.is_empty() {
+                return None;
+            }
+            let mut match_app_ids = vec![entry.id.clone()];
+            if let Some(ref wm) = entry.startup_wm_class {
+                if !match_app_ids.iter().any(|v| v.eq_ignore_ascii_case(wm)) {
+                    match_app_ids.push(wm.clone());
+                }
+            }
+            Some(ResolvedApp {
+                key: format!("drawer:{}", entry.id),
+                desktop_id: Some(entry.id.clone()),
+                name: entry.name.clone(),
+                icon: entry.icon.clone().or_else(|| Some(entry.id.clone())),
+                command,
+                terminal: entry.terminal,
+                match_app_ids,
+                pinned: false,
+            })
+        })
+        .collect();
+
+    apps.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.desktop_id.cmp(&b.desktop_id))
+    });
+    apps
+}
+
 pub fn resolve_pinned_apps(
     pinned: &[PinnedApp],
     entries: &HashMap<String, DesktopEntry>,
@@ -537,5 +575,80 @@ Exec=/usr/lib/firefox/firefox --new-window %u
         assert!(resolved[0].matches_app_id("org.gnome.Nautilus"));
         assert!(resolved[0].matches_app_id("Nautilus"));
         assert!(!resolved[0].matches_app_id("firefox"));
+    }
+
+    #[test]
+    fn lists_only_visible_launchable_apps_sorted() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "zed".into(),
+            DesktopEntry {
+                id: "zed".into(),
+                name: "Zed".into(),
+                icon: Some("zed".into()),
+                exec: Some("zed %U".into()),
+                startup_wm_class: None,
+                terminal: false,
+                no_display: false,
+                hidden: false,
+            },
+        );
+        entries.insert(
+            "alacritty".into(),
+            DesktopEntry {
+                id: "alacritty".into(),
+                name: "alacritty".into(),
+                icon: Some("Alacritty".into()),
+                exec: Some("alacritty".into()),
+                startup_wm_class: Some("Alacritty".into()),
+                terminal: false,
+                no_display: false,
+                hidden: false,
+            },
+        );
+        entries.insert(
+            "hidden-app".into(),
+            DesktopEntry {
+                id: "hidden-app".into(),
+                name: "Hidden".into(),
+                icon: None,
+                exec: Some("hidden".into()),
+                startup_wm_class: None,
+                terminal: false,
+                no_display: false,
+                hidden: true,
+            },
+        );
+        entries.insert(
+            "nodisplay-app".into(),
+            DesktopEntry {
+                id: "nodisplay-app".into(),
+                name: "NoDisplay".into(),
+                icon: None,
+                exec: Some("nodisplay".into()),
+                startup_wm_class: None,
+                terminal: false,
+                no_display: true,
+                hidden: false,
+            },
+        );
+        entries.insert(
+            "no-exec".into(),
+            DesktopEntry {
+                id: "no-exec".into(),
+                name: "NoExec".into(),
+                icon: None,
+                exec: None,
+                startup_wm_class: None,
+                terminal: false,
+                no_display: false,
+                hidden: false,
+            },
+        );
+
+        let apps = list_launchable_apps(&entries);
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["alacritty", "Zed"]);
+        assert_eq!(apps[1].command, vec!["zed"]);
     }
 }

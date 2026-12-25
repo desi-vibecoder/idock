@@ -1,7 +1,8 @@
 use crate::config::{BackAction, Config};
 use crate::niri::{
     close_window_payload, focus_column_left_payload, focus_window_payload,
-    focus_window_previous_payload, niri_socket_path, send_request, spawn_payload, WindowTracker,
+    focus_window_previous_payload, niri_socket_path, quit_payload, send_request, spawn_payload,
+    WindowTracker,
 };
 use std::io::Write;
 use std::path::Path;
@@ -45,6 +46,16 @@ pub fn close_window(id: u64) {
     };
     if let Err(err) = send_request(&socket, &close_window_payload(Some(id))) {
         eprintln!("idock: close window {id} failed: {err}");
+    }
+}
+
+pub fn quit_niri(skip_confirmation: bool) {
+    let Some(socket) = niri_socket_path() else {
+        eprintln!("idock: cannot exit niri — NIRI_SOCKET is not set");
+        return;
+    };
+    if let Err(err) = send_request(&socket, &quit_payload(skip_confirmation)) {
+        eprintln!("idock: exit niri failed: {err}");
     }
 }
 
