@@ -8,8 +8,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea,
-    EventControllerMotion, GestureClick, GestureDrag, GestureLongPress, Image, Label, Orientation,
-    PolicyType, Popover, PositionType, Revealer, RevealerTransitionType, ScrolledWindow, Settings,
+    EventControllerLegacy, EventControllerMotion, GestureClick, GestureDrag, GestureLongPress,
+    Image, Label, Orientation, PolicyType, Popover, PositionType, PropagationPhase, Revealer,
+    RevealerTransitionType, ScrolledWindow, Settings,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -21,6 +22,7 @@ use std::time::Duration;
 
 const STARTUP_REVEAL_MS: u64 = 2000;
 const TOUCH_REVEAL_HOLD_MS: u64 = 2600;
+const TOUCH_AFTER_INTERACTION_MS: u64 = 2200;
 const SWIPE_UP_THRESHOLD: f64 = -18.0;
 const SWIPE_DOWN_THRESHOLD: f64 = 24.0;
 
@@ -81,18 +83,206 @@ struct DockWidgets {
     last_layout: RefCell<EffectiveLayout>,
 }
 
-struct AutoHideController {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPresenceAction {
+    NoChange,
+    Reveal,
+    ScheduleHide(u64),
+}
+
+#[derive(Debug, Clone)]
+struct AutoHidePolicy {
     enabled: bool,
     delay_ms: u64,
     keep_visible_when_empty: bool,
+    startup_hold: bool,
+    pointer_inside: bool,
+    pointer_down: bool,
+    active_touches: u32,
+    active_popovers: u32,
+    has_windows: bool,
+    ipc_connected: bool,
+    hold_until_ms: i64,
+    suppress_hold_until_next_press: bool,
+}
+
+impl AutoHidePolicy {
+    fn new(config: &Config) -> Self {
+        Self {
+            enabled: config.auto_hide,
+            delay_ms: config.auto_hide_delay_ms,
+            keep_visible_when_empty: config.auto_hide_keep_visible_when_empty,
+            startup_hold: config.auto_hide,
+            pointer_inside: false,
+            pointer_down: false,
+            active_touches: 0,
+            active_popovers: 0,
+            has_windows: false,
+            ipc_connected: false,
+            hold_until_ms: 0,
+            suppress_hold_until_next_press: false,
+        }
+    }
+
+    fn is_interacting(&self) -> bool {
+        self.pointer_inside
+            || self.pointer_down
+            || self.active_touches > 0
+            || self.active_popovers > 0
+    }
+
+    fn should_stay_visible(&self) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.startup_hold || self.is_interacting() {
+            return true;
+        }
+        if self.keep_visible_when_empty && self.ipc_connected && !self.has_windows {
+            return true;
+        }
+        false
+    }
+
+    fn remaining_hold_ms(&self, now_ms: i64) -> u64 {
+        if self.hold_until_ms > now_ms {
+            (self.hold_until_ms - now_ms) as u64
+        } else {
+            0
+        }
+    }
+
+    fn extend_hold(&mut self, now_ms: i64, duration_ms: u64) {
+        let deadline = now_ms.saturating_add(duration_ms.min(i64::MAX as u64) as i64);
+        if deadline > self.hold_until_ms {
+            self.hold_until_ms = deadline;
+        }
+    }
+
+    fn next_hide_delay_ms(&self, now_ms: i64, requested_ms: u64) -> Option<u64> {
+        if !self.enabled || self.should_stay_visible() {
+            return None;
+        }
+        Some(requested_ms.max(self.remaining_hold_ms(now_ms)))
+    }
+
+    fn on_touch_begin(&mut self, now_ms: i64) {
+        self.suppress_hold_until_next_press = false;
+        self.active_touches = self.active_touches.saturating_add(1);
+        self.extend_hold(now_ms, self.delay_ms.max(TOUCH_AFTER_INTERACTION_MS));
+    }
+
+    fn on_touch_update(&mut self, now_ms: i64) {
+        if !self.suppress_hold_until_next_press {
+            self.extend_hold(now_ms, self.delay_ms.max(TOUCH_AFTER_INTERACTION_MS));
+        }
+    }
+
+    fn on_touch_end(&mut self, now_ms: i64) -> Option<u64> {
+        self.active_touches = self.active_touches.saturating_sub(1);
+        if self.suppress_hold_until_next_press {
+            self.suppress_hold_until_next_press = false;
+            return None;
+        }
+        let hold = self.delay_ms.max(TOUCH_AFTER_INTERACTION_MS);
+        self.extend_hold(now_ms, hold);
+        self.next_hide_delay_ms(now_ms, hold)
+    }
+
+    fn on_button_press(&mut self) {
+        self.suppress_hold_until_next_press = false;
+        self.pointer_down = true;
+    }
+
+    fn on_button_release(&mut self, now_ms: i64) -> Option<u64> {
+        self.pointer_down = false;
+        if self.suppress_hold_until_next_press {
+            self.suppress_hold_until_next_press = false;
+            return None;
+        }
+        self.next_hide_delay_ms(now_ms, self.delay_ms)
+    }
+
+    fn on_pointer_enter(&mut self) {
+        self.pointer_inside = true;
+    }
+
+    fn on_pointer_leave(&mut self, now_ms: i64) -> Option<u64> {
+        self.pointer_inside = false;
+        self.next_hide_delay_ms(now_ms, self.delay_ms)
+    }
+
+    fn on_interaction_pulse(&mut self, now_ms: i64, hold_ms: u64) -> Option<u64> {
+        if self.suppress_hold_until_next_press {
+            return None;
+        }
+        let hold = self.delay_ms.max(hold_ms);
+        self.extend_hold(now_ms, hold);
+        self.next_hide_delay_ms(now_ms, hold)
+    }
+
+    fn on_popover_opened(&mut self) {
+        self.suppress_hold_until_next_press = false;
+        // Popovers may take over the implicit pointer/touch grab from the dock.
+        self.active_touches = 0;
+        self.pointer_down = false;
+        self.active_popovers = self.active_popovers.saturating_add(1);
+    }
+
+    fn on_popover_closed(&mut self, now_ms: i64) -> Option<u64> {
+        self.active_popovers = self.active_popovers.saturating_sub(1);
+        self.extend_hold(now_ms, self.delay_ms);
+        self.next_hide_delay_ms(now_ms, self.delay_ms)
+    }
+
+    fn on_window_presence_change(
+        &mut self,
+        now_ms: i64,
+        ipc_connected: bool,
+        has_windows: bool,
+    ) -> WindowPresenceAction {
+        let changed = self.ipc_connected != ipc_connected || self.has_windows != has_windows;
+        self.ipc_connected = ipc_connected;
+        self.has_windows = has_windows;
+        if !self.enabled || !changed {
+            return WindowPresenceAction::NoChange;
+        }
+        if self.should_stay_visible() {
+            WindowPresenceAction::Reveal
+        } else if let Some(delay) = self.next_hide_delay_ms(now_ms, self.delay_ms) {
+            WindowPresenceAction::ScheduleHide(delay)
+        } else {
+            WindowPresenceAction::NoChange
+        }
+    }
+
+    fn on_explicit_hide(&mut self) -> bool {
+        if !self.enabled || self.active_popovers > 0 {
+            return false;
+        }
+        if self.keep_visible_when_empty && self.ipc_connected && !self.has_windows {
+            return false;
+        }
+        self.pointer_inside = false;
+        self.pointer_down = false;
+        self.active_touches = 0;
+        self.hold_until_ms = 0;
+        self.suppress_hold_until_next_press = true;
+        true
+    }
+}
+
+fn now_ms() -> i64 {
+    glib::monotonic_time() / 1000
+}
+
+struct AutoHideController {
+    enabled: bool,
+    delay_ms: u64,
+    policy: RefCell<AutoHidePolicy>,
     revealer: Revealer,
     reveal_strip: GtkBox,
-    pointer_inside: Cell<bool>,
-    active_popovers: Cell<u32>,
     pending_hide: RefCell<Option<glib::SourceId>>,
-    startup_hold: Cell<bool>,
-    has_windows: Cell<bool>,
-    ipc_connected: Cell<bool>,
 }
 
 impl AutoHideController {
@@ -100,24 +290,16 @@ impl AutoHideController {
         let controller = Rc::new(Self {
             enabled: config.auto_hide,
             delay_ms: config.auto_hide_delay_ms,
-            keep_visible_when_empty: config.auto_hide_keep_visible_when_empty,
+            policy: RefCell::new(AutoHidePolicy::new(config)),
             revealer,
             reveal_strip,
-            pointer_inside: Cell::new(false),
-            active_popovers: Cell::new(0),
             pending_hide: RefCell::new(None),
-            startup_hold: Cell::new(config.auto_hide),
-            has_windows: Cell::new(false),
-            ipc_connected: Cell::new(false),
         });
 
-        if !controller.enabled {
-            controller.revealer.set_reveal_child(true);
-            controller.reveal_strip.set_visible(false);
-        } else {
-            controller.revealer.set_reveal_child(true);
-            controller.reveal_strip.set_visible(false);
+        controller.revealer.set_reveal_child(true);
+        controller.reveal_strip.set_visible(false);
 
+        if controller.enabled {
             let weak_reveal = Rc::downgrade(&controller);
             controller
                 .revealer
@@ -132,7 +314,7 @@ impl AutoHideController {
             let weak = Rc::downgrade(&controller);
             glib::timeout_add_local_once(Duration::from_millis(STARTUP_REVEAL_MS), move || {
                 if let Some(ctrl) = weak.upgrade() {
-                    ctrl.startup_hold.set(false);
+                    ctrl.policy.borrow_mut().startup_hold = false;
                     ctrl.schedule_hide_if_idle(ctrl.delay_ms);
                 }
             });
@@ -145,19 +327,6 @@ impl AutoHideController {
         if let Some(source_id) = self.pending_hide.borrow_mut().take() {
             source_id.remove();
         }
-    }
-
-    fn should_stay_visible(&self) -> bool {
-        if !self.enabled {
-            return true;
-        }
-        if self.startup_hold.get() || self.pointer_inside.get() || self.active_popovers.get() > 0 {
-            return true;
-        }
-        if self.keep_visible_when_empty && self.ipc_connected.get() && !self.has_windows.get() {
-            return true;
-        }
-        false
     }
 
     fn reveal(&self) {
@@ -174,30 +343,32 @@ impl AutoHideController {
     }
 
     fn hide_now(&self) {
-        if !self.enabled || self.active_popovers.get() > 0 {
-            return;
+        if self.policy.borrow_mut().on_explicit_hide() {
+            self.cancel_pending_hide();
+            self.start_hide();
         }
-        if self.keep_visible_when_empty && self.ipc_connected.get() && !self.has_windows.get() {
-            return;
-        }
-        self.cancel_pending_hide();
-        self.start_hide();
     }
 
-    fn schedule_hide_if_idle(self: &Rc<Self>, delay_ms: u64) {
+    fn schedule_with_delay(self: &Rc<Self>, delay_ms: u64) {
         if !self.enabled {
             return;
         }
         self.cancel_pending_hide();
-        if self.should_stay_visible() {
-            self.reveal();
-            return;
-        }
         let weak = Rc::downgrade(self);
         let source_id = glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
             if let Some(ctrl) = weak.upgrade() {
                 ctrl.pending_hide.borrow_mut().take();
-                if !ctrl.should_stay_visible() {
+                let next_delay = {
+                    let policy = ctrl.policy.borrow();
+                    if policy.should_stay_visible() {
+                        return;
+                    }
+                    let rem = policy.remaining_hold_ms(now_ms());
+                    (rem > 0).then_some(rem)
+                };
+                if let Some(rem) = next_delay {
+                    ctrl.schedule_with_delay(rem);
+                } else {
                     ctrl.start_hide();
                 }
             }
@@ -205,34 +376,130 @@ impl AutoHideController {
         *self.pending_hide.borrow_mut() = Some(source_id);
     }
 
-    fn set_window_presence(self: &Rc<Self>, ipc_connected: bool, has_windows: bool) {
-        self.ipc_connected.set(ipc_connected);
-        self.has_windows.set(has_windows);
+    fn schedule_hide_if_idle(self: &Rc<Self>, requested_ms: u64) {
         if !self.enabled {
             return;
         }
-        if self.should_stay_visible() {
+        let next = self
+            .policy
+            .borrow()
+            .next_hide_delay_ms(now_ms(), requested_ms);
+        match next {
+            Some(delay) => self.schedule_with_delay(delay),
+            None => self.reveal(),
+        }
+    }
+
+    fn set_window_presence(self: &Rc<Self>, ipc_connected: bool, has_windows: bool) {
+        let action = self.policy.borrow_mut().on_window_presence_change(
+            now_ms(),
+            ipc_connected,
+            has_windows,
+        );
+        match action {
+            WindowPresenceAction::NoChange => {}
+            WindowPresenceAction::Reveal => self.reveal(),
+            WindowPresenceAction::ScheduleHide(delay) => self.schedule_with_delay(delay),
+        }
+    }
+
+    fn pointer_enter(&self) {
+        self.policy.borrow_mut().on_pointer_enter();
+        self.reveal();
+    }
+
+    fn pointer_leave(self: &Rc<Self>) {
+        let next = self.policy.borrow_mut().on_pointer_leave(now_ms());
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
+    }
+
+    fn touch_begin(&self) {
+        self.policy.borrow_mut().on_touch_begin(now_ms());
+        self.reveal();
+    }
+
+    fn touch_update(&self) {
+        self.policy.borrow_mut().on_touch_update(now_ms());
+        if !self.policy.borrow().suppress_hold_until_next_press {
             self.reveal();
-        } else {
-            self.schedule_hide_if_idle(self.delay_ms);
+        }
+    }
+
+    fn touch_end(self: &Rc<Self>) {
+        let next = self.policy.borrow_mut().on_touch_end(now_ms());
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
+    }
+
+    fn button_press(&self) {
+        self.policy.borrow_mut().on_button_press();
+        self.reveal();
+    }
+
+    fn button_release(self: &Rc<Self>) {
+        let next = self.policy.borrow_mut().on_button_release(now_ms());
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
+    }
+
+    fn note_interaction_after_tap(self: &Rc<Self>) {
+        if !self.enabled {
+            return;
+        }
+        let pointer_inside = self.policy.borrow().pointer_inside;
+        if pointer_inside {
+            return;
+        }
+        let next = self
+            .policy
+            .borrow_mut()
+            .on_interaction_pulse(now_ms(), TOUCH_AFTER_INTERACTION_MS);
+        if let Some(delay) = next {
+            self.reveal();
+            self.schedule_with_delay(delay);
+        }
+    }
+
+    fn note_scroll(self: &Rc<Self>) {
+        if !self.enabled {
+            return;
+        }
+        let next = self
+            .policy
+            .borrow_mut()
+            .on_interaction_pulse(now_ms(), TOUCH_AFTER_INTERACTION_MS);
+        if let Some(delay) = next {
+            self.reveal();
+            self.schedule_with_delay(delay);
         }
     }
 
     fn reveal_from_touch(self: &Rc<Self>) {
+        self.policy.borrow_mut().suppress_hold_until_next_press = false;
+        let next = self
+            .policy
+            .borrow_mut()
+            .on_interaction_pulse(now_ms(), TOUCH_REVEAL_HOLD_MS);
         self.reveal();
-        self.schedule_hide_if_idle(self.delay_ms.max(TOUCH_REVEAL_HOLD_MS));
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
     }
 
     fn popover_opened(&self) {
-        self.active_popovers
-            .set(self.active_popovers.get().saturating_add(1));
+        self.policy.borrow_mut().on_popover_opened();
         self.reveal();
     }
 
     fn popover_closed(self: &Rc<Self>) {
-        self.active_popovers
-            .set(self.active_popovers.get().saturating_sub(1));
-        self.schedule_hide_if_idle(self.delay_ms);
+        let next = self.policy.borrow_mut().on_popover_closed(now_ms());
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
     }
 }
 
@@ -412,9 +679,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
                 let st = state_ref.borrow();
                 actions::execute_back(&st.config, &st.tracker);
             }
-            if !hide_ref.pointer_inside.get() {
-                hide_ref.schedule_hide_if_idle(hide_ref.delay_ms);
-            }
+            hide_ref.note_interaction_after_tap();
         });
         actions_box.append(&btn);
         (Some(btn), Some(icon))
@@ -439,9 +704,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
                 let st = state_ref.borrow();
                 actions::close_active_window(&st.tracker);
             }
-            if !hide_ref.pointer_inside.get() {
-                hide_ref.schedule_hide_if_idle(hide_ref.delay_ms);
-            }
+            hide_ref.note_interaction_after_tap();
         });
         actions_box.append(&btn);
         (Some(btn), Some(icon))
@@ -459,31 +722,58 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     root.append(&reveal_strip);
     window.set_child(Some(&root));
 
-    // Auto-hide pointer hover & touch swipe controllers.
+    // Auto-hide pointer hover, active touch/press tracking, scroll tracking & swipe gestures.
     if config.auto_hide {
         let dock_motion = EventControllerMotion::new();
+        dock_motion.set_propagation_phase(PropagationPhase::Capture);
         let hide_enter = Rc::clone(&auto_hide);
         dock_motion.connect_enter(move |_, _, _| {
-            hide_enter.pointer_inside.set(true);
-            hide_enter.reveal();
+            hide_enter.pointer_enter();
         });
         let hide_leave = Rc::clone(&auto_hide);
         dock_motion.connect_leave(move |_| {
-            hide_leave.pointer_inside.set(false);
-            hide_leave.schedule_hide_if_idle(hide_leave.delay_ms);
+            hide_leave.pointer_leave();
         });
         outer.add_controller(dock_motion);
 
+        // Track active touch sequences, mouse presses, and scroll events in capture phase
+        // without consuming them so child buttons, long-press menus, and scroll keep working.
+        let dock_events = EventControllerLegacy::new();
+        dock_events.set_propagation_phase(PropagationPhase::Capture);
+        let hide_events = Rc::clone(&auto_hide);
+        dock_events.connect_event(move |_, event| {
+            match event.event_type() {
+                gdk::EventType::TouchBegin => hide_events.touch_begin(),
+                gdk::EventType::TouchUpdate => hide_events.touch_update(),
+                gdk::EventType::TouchEnd | gdk::EventType::TouchCancel => hide_events.touch_end(),
+                gdk::EventType::ButtonPress if !event.is_pointer_emulated() => {
+                    hide_events.button_press();
+                }
+                gdk::EventType::ButtonRelease if !event.is_pointer_emulated() => {
+                    hide_events.button_release();
+                }
+                gdk::EventType::Scroll => hide_events.note_scroll(),
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        });
+        outer.add_controller(dock_events);
+
+        // Extend hold whenever the user scrolls through the pinned app strip.
+        let hide_scroll = Rc::clone(&auto_hide);
+        apps_scroll.hadjustment().connect_value_changed(move |_| {
+            hide_scroll.note_scroll();
+        });
+
         let strip_motion = EventControllerMotion::new();
+        strip_motion.set_propagation_phase(PropagationPhase::Capture);
         let hide_strip_enter = Rc::clone(&auto_hide);
         strip_motion.connect_enter(move |_, _, _| {
-            hide_strip_enter.pointer_inside.set(true);
-            hide_strip_enter.reveal();
+            hide_strip_enter.pointer_enter();
         });
         let hide_strip_leave = Rc::clone(&auto_hide);
         strip_motion.connect_leave(move |_| {
-            hide_strip_leave.pointer_inside.set(false);
-            hide_strip_leave.schedule_hide_if_idle(hide_strip_leave.delay_ms);
+            hide_strip_leave.pointer_leave();
         });
         reveal_strip.add_controller(strip_motion);
 
@@ -512,7 +802,6 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             swipe_down.connect_drag_update(move |gesture, offset_x, offset_y| {
                 // Require clearly vertical downward motion so horizontal icon scrolling never hides.
                 if offset_y >= SWIPE_DOWN_THRESHOLD && offset_y.abs() > offset_x.abs() * 1.4 {
-                    hide_swipe_down.pointer_inside.set(false);
                     hide_swipe_down.hide_now();
                     gesture.reset();
                 }
@@ -831,9 +1120,7 @@ fn create_app_slot(
                 );
             }
         }
-        if !hide_click.pointer_inside.get() {
-            hide_click.schedule_hide_if_idle(hide_click.delay_ms);
-        }
+        hide_click.note_interaction_after_tap();
     });
 
     // Right-click: native popover menu (Focus / New Window / Close).
@@ -1405,4 +1692,109 @@ fn find_monitor(spec: &str) -> Option<gdk::Monitor> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_policy() -> AutoHidePolicy {
+        let cfg = Config {
+            auto_hide: true,
+            auto_hide_delay_ms: 650,
+            auto_hide_keep_visible_when_empty: true,
+            ..Default::default()
+        };
+        let mut p = AutoHidePolicy::new(&cfg);
+        p.startup_hold = false;
+        p.ipc_connected = true;
+        p.has_windows = true;
+        p
+    }
+
+    #[test]
+    fn active_touch_prevents_hiding_even_past_hold_deadline() {
+        let mut p = test_policy();
+        p.on_touch_begin(1_000);
+        assert!(p.should_stay_visible());
+        assert_eq!(p.next_hide_delay_ms(10_000, 650), None);
+
+        let delay = p.on_touch_end(10_000);
+        assert_eq!(delay, Some(TOUCH_AFTER_INTERACTION_MS));
+    }
+
+    #[test]
+    fn unrelated_ipc_events_do_not_shorten_touch_hold() {
+        let mut p = test_policy();
+        assert_eq!(
+            p.on_interaction_pulse(1_000, TOUCH_REVEAL_HOLD_MS),
+            Some(TOUCH_REVEAL_HOLD_MS)
+        );
+        // Same ipc_connected/has_windows (e.g. window title or focus changed)
+        assert_eq!(
+            p.on_window_presence_change(1_200, true, true),
+            WindowPresenceAction::NoChange
+        );
+        // Even if has_windows flips true -> true or false -> true, remaining hold is respected.
+        p.has_windows = false;
+        assert_eq!(
+            p.on_window_presence_change(1_200, true, true),
+            WindowPresenceAction::ScheduleHide(TOUCH_REVEAL_HOLD_MS - 200)
+        );
+    }
+
+    #[test]
+    fn scroll_and_tap_extend_hold_without_hiding_early() {
+        let mut p = test_policy();
+        assert_eq!(
+            p.on_interaction_pulse(1_000, TOUCH_AFTER_INTERACTION_MS),
+            Some(TOUCH_AFTER_INTERACTION_MS)
+        );
+        assert_eq!(
+            p.on_interaction_pulse(2_500, TOUCH_AFTER_INTERACTION_MS),
+            Some(TOUCH_AFTER_INTERACTION_MS)
+        );
+        assert_eq!(p.remaining_hold_ms(3_000), 1_700);
+        assert_eq!(p.next_hide_delay_ms(3_000, 650), Some(1_700));
+    }
+
+    #[test]
+    fn popover_clears_stuck_press_and_resumes_auto_hide_on_close() {
+        let mut p = test_policy();
+        p.on_touch_begin(1_000);
+        p.on_popover_opened();
+        assert_eq!(p.active_touches, 0);
+        assert_eq!(p.active_popovers, 1);
+        assert!(p.should_stay_visible());
+
+        let delay = p.on_popover_closed(2_000);
+        assert_eq!(p.active_popovers, 0);
+        assert_eq!(delay, Some(TOUCH_AFTER_INTERACTION_MS - 1_000));
+    }
+
+    #[test]
+    fn explicit_swipe_down_overrides_hold_and_ignores_trailing_release() {
+        let mut p = test_policy();
+        p.on_touch_begin(1_000);
+        assert!(p.on_explicit_hide());
+        assert_eq!(p.active_touches, 0);
+        assert_eq!(p.hold_until_ms, 0);
+        assert_eq!(p.on_touch_end(1_100), None);
+        assert!(!p.should_stay_visible());
+
+        // Subsequent touch clears suppression and works normally.
+        p.on_touch_begin(2_000);
+        assert!(p.should_stay_visible());
+        assert_eq!(p.on_touch_end(2_100), Some(TOUCH_AFTER_INTERACTION_MS));
+    }
+
+    #[test]
+    fn mouse_hover_and_leave_keep_snappy_delay() {
+        let mut p = test_policy();
+        p.on_pointer_enter();
+        p.on_button_press();
+        assert_eq!(p.on_button_release(1_000), None);
+        assert!(p.should_stay_visible());
+        assert_eq!(p.on_pointer_leave(1_500), Some(650));
+    }
 }
