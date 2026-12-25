@@ -17,7 +17,9 @@ pub struct EffectiveLayout {
     pub trigger_width: i32,
     pub handle_width: i32,
     pub handle_height: i32,
+    pub apps_min_width: i32,
     pub apps_max_width: i32,
+    pub apps_min_height: i32,
     pub is_compact: bool,
 }
 
@@ -54,14 +56,20 @@ impl EffectiveLayout {
         margin_left + action_count * self.action_btn_outer() + (action_count - 1) * gap
     }
 
-    pub fn estimated_total_width(&self, app_count: usize, action_count: i32, has_sep: bool) -> i32 {
-        let apps_w = if app_count == 0 {
+    pub fn apps_natural_width(&self, app_count: usize) -> i32 {
+        if app_count == 0 {
             0
         } else {
             let n = app_count as i32;
             n * self.app_btn_outer() + (n - 1) * self.item_spacing
-        };
-        self.chrome_width() + apps_w + self.sep_width(has_sep) + self.actions_width(action_count)
+        }
+    }
+
+    pub fn estimated_total_width(&self, app_count: usize, action_count: i32, has_sep: bool) -> i32 {
+        self.chrome_width()
+            + self.apps_natural_width(app_count)
+            + self.sep_width(has_sep)
+            + self.actions_width(action_count)
     }
 }
 
@@ -130,6 +138,8 @@ pub fn compute_layout(
         let handle_width = (trigger_width / 2).clamp(48, 180);
         let handle_height = (config.auto_hide_trigger_height / 2).clamp(4, 6);
 
+        let dot_extra = if config.show_running_dots { 8 } else { 0 };
+        let app_btn_outer = app_btn_content + btn_padding * 2;
         EffectiveLayout {
             icon_size,
             padding_x,
@@ -145,7 +155,9 @@ pub fn compute_layout(
             trigger_width,
             handle_width,
             handle_height,
+            apps_min_width: 0,
             apps_max_width: 4096,
+            apps_min_height: app_btn_outer + dot_extra,
             is_compact,
         }
     };
@@ -237,6 +249,13 @@ pub fn compute_layout(
         let fixed =
             layout.chrome_width() + layout.sep_width(has_sep) + layout.actions_width(action_count);
         layout.apps_max_width = (max_w - fixed).max(layout.app_btn_outer());
+        layout.apps_min_width = layout
+            .apps_natural_width(app_count)
+            .min(layout.apps_max_width);
+    } else {
+        let natural = layout.apps_natural_width(app_count);
+        layout.apps_min_width = natural;
+        layout.apps_max_width = natural.max(layout.app_btn_outer());
     }
 
     layout
@@ -660,8 +679,12 @@ mod tests {
             layout.action_btn_size
         );
         assert!(layout.trigger_width <= 375);
+        assert_eq!(layout.apps_min_width, layout.apps_natural_width(4));
+        assert!(layout.apps_min_width > 0);
+        assert!(layout.apps_min_height >= layout.app_btn_outer());
 
-        // Even with 10 pinned apps on a 250px screen (iPhone 7 at scale 3), scroll cap fits.
+        // Even with 10 pinned apps on a 250px screen (iPhone 7 at scale 3), scroll cap fits
+        // and min_content_width stays pinned to apps_max_width so icons never collapse.
         let tiny = compute_layout(&cfg, Some(250), 10);
         let capped_total = tiny.chrome_width()
             + tiny.apps_max_width
@@ -671,6 +694,7 @@ mod tests {
             capped_total <= 250,
             "expected capped dock <= 250px, got {capped_total}px"
         );
+        assert_eq!(tiny.apps_min_width, tiny.apps_max_width);
         assert!(tiny.trigger_width <= 250);
     }
 
@@ -681,6 +705,7 @@ mod tests {
         assert!(!layout.is_compact);
         assert_eq!(layout.icon_size, 48);
         assert_eq!(layout.outer_padding_x, 16);
+        assert_eq!(layout.apps_min_width, layout.apps_natural_width(4));
     }
 
     #[test]

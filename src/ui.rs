@@ -118,6 +118,17 @@ impl AutoHideController {
             controller.revealer.set_reveal_child(true);
             controller.reveal_strip.set_visible(false);
 
+            let weak_reveal = Rc::downgrade(&controller);
+            controller
+                .revealer
+                .connect_child_revealed_notify(move |revealer| {
+                    if let Some(ctrl) = weak_reveal.upgrade() {
+                        if !revealer.reveals_child() && !revealer.is_child_revealed() {
+                            ctrl.reveal_strip.set_visible(true);
+                        }
+                    }
+                });
+
             let weak = Rc::downgrade(&controller);
             glib::timeout_add_local_once(Duration::from_millis(STARTUP_REVEAL_MS), move || {
                 if let Some(ctrl) = weak.upgrade() {
@@ -155,6 +166,13 @@ impl AutoHideController {
         self.revealer.set_reveal_child(true);
     }
 
+    fn start_hide(&self) {
+        self.revealer.set_reveal_child(false);
+        if self.revealer.transition_duration() == 0 {
+            self.reveal_strip.set_visible(true);
+        }
+    }
+
     fn hide_now(&self) {
         if !self.enabled || self.active_popovers.get() > 0 {
             return;
@@ -163,8 +181,7 @@ impl AutoHideController {
             return;
         }
         self.cancel_pending_hide();
-        self.revealer.set_reveal_child(false);
-        self.reveal_strip.set_visible(true);
+        self.start_hide();
     }
 
     fn schedule_hide_if_idle(self: &Rc<Self>, delay_ms: u64) {
@@ -181,8 +198,7 @@ impl AutoHideController {
             if let Some(ctrl) = weak.upgrade() {
                 ctrl.pending_hide.borrow_mut().take();
                 if !ctrl.should_stay_visible() {
-                    ctrl.revealer.set_reveal_child(false);
-                    ctrl.reveal_strip.set_visible(true);
+                    ctrl.start_hide();
                 }
             }
         });
@@ -357,11 +373,14 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         .kinetic_scrolling(true)
         .overlay_scrolling(true)
         .has_frame(false)
+        .min_content_width(initial_layout.apps_min_width)
         .max_content_width(initial_layout.apps_max_width)
+        .min_content_height(initial_layout.apps_min_height)
         .child(&apps_inner)
         .build();
     apps_scroll.add_css_class("idock-apps-scroll");
     apps_scroll.set_valign(Align::Center);
+    apps_scroll.set_visible(!pinned_apps.is_empty());
     pill.append(&apps_scroll);
 
     // Right: Back and Close Active Window action buttons
@@ -619,7 +638,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
 }
 
 fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
-    let (config, app_count) = {
+    let (config, pinned_count, unpinned_count) = {
         let st = state.borrow();
         let extra = if st.config.show_unpinned_running {
             widgets.unpinned_slots.borrow().len()
@@ -628,11 +647,18 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
         };
         (
             st.config.clone(),
-            widgets.pinned_slots.borrow().len() + extra,
+            widgets.pinned_slots.borrow().len(),
+            extra,
         )
     };
+    let app_count = pinned_count + unpinned_count;
     let avail = resolve_available_width(&config);
-    let new_layout = style::compute_layout(&config, avail, app_count);
+    let mut new_layout = style::compute_layout(&config, avail, app_count);
+    if pinned_count > 0 && unpinned_count > 0 {
+        new_layout.apps_min_width = (new_layout.apps_natural_width(app_count)
+            + new_layout.sep_width(true))
+        .min(new_layout.apps_max_width);
+    }
 
     {
         let mut last = widgets.last_layout.borrow_mut();
@@ -656,9 +682,16 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
     widgets
         .actions_box
         .set_spacing(new_layout.item_spacing.max(4));
+    widgets.apps_scroll.set_visible(app_count > 0);
+    widgets
+        .apps_scroll
+        .set_min_content_width(new_layout.apps_min_width);
     widgets
         .apps_scroll
         .set_max_content_width(new_layout.apps_max_width);
+    widgets
+        .apps_scroll
+        .set_min_content_height(new_layout.apps_min_height);
 
     for slot in widgets.pinned_slots.borrow().iter() {
         slot.icon.set_size(new_layout.icon_size);
