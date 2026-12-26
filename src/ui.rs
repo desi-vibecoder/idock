@@ -1,5 +1,5 @@
 use crate::actions;
-use crate::config::{BackAction, Config, LayerMode, ThemeMode};
+use crate::config::{ButtonAction, Config, LayerMode, ThemeMode};
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
 use crate::drawer::AppDrawer;
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
@@ -708,18 +708,15 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_back_icon);
         btn.set_child(Some(&icon));
-        if config.show_tooltips {
-            btn.set_tooltip_text(Some(config.back_action.label()));
-        }
-        let state_ref = Rc::clone(&state);
-        let hide_ref = Rc::clone(&auto_hide);
-        btn.connect_clicked(move |_| {
-            {
-                let st = state_ref.borrow();
-                actions::execute_back(&st.config, &st.tracker);
-            }
-            hide_ref.note_interaction_after_tap();
-        });
+        wire_action_button(
+            &btn,
+            ButtonSlot::Back,
+            &config,
+            app,
+            &app_drawer,
+            &state,
+            &auto_hide,
+        );
         actions_box.append(&btn);
         (Some(btn), Some(icon))
     } else {
@@ -733,39 +730,15 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_close_icon);
         btn.set_child(Some(&icon));
-        if config.show_tooltips {
-            btn.set_tooltip_text(Some("Close Active Window (hold to suspend)"));
-        }
-
-        let suppress_close_click = Rc::new(Cell::new(false));
-        let state_ref = Rc::clone(&state);
-        let hide_ref = Rc::clone(&auto_hide);
-        let suppress_click = Rc::clone(&suppress_close_click);
-        btn.connect_clicked(move |_| {
-            if suppress_click.replace(false) {
-                return;
-            }
-            {
-                let st = state_ref.borrow();
-                if st.tracker.focused_window().is_some() {
-                    actions::close_active_window(&st.tracker);
-                }
-            }
-            hide_ref.note_interaction_after_tap();
-        });
-
-        // Press and hold the X button (touch or mouse) to suspend the system.
-        let suspend_hold = GestureLongPress::builder()
-            .delay_factor((f64::from(config.long_press_ms.max(650)) / 500.0).clamp(0.8, 4.0))
-            .build();
-        let suppress_lp = Rc::clone(&suppress_close_click);
-        suspend_hold.connect_pressed(move |gesture, _, _| {
-            suppress_lp.set(true);
-            gesture.set_state(gtk4::EventSequenceState::Claimed);
-            actions::suspend_system();
-        });
-        btn.add_controller(suspend_hold);
-
+        wire_action_button(
+            &btn,
+            ButtonSlot::Close,
+            &config,
+            app,
+            &app_drawer,
+            &state,
+            &auto_hide,
+        );
         actions_box.append(&btn);
         (Some(btn), Some(icon))
     } else {
@@ -1349,6 +1322,9 @@ fn refresh_ui(
         has_windows,
         show_tooltips,
         back_action,
+        back_hold_action,
+        close_action,
+        close_hold_action,
         unpinned_rebuild,
     ) = {
         let mut st = state.borrow_mut();
@@ -1402,6 +1378,9 @@ fn refresh_ui(
             st.tracker.has_windows(),
             st.config.show_tooltips,
             st.config.back_action,
+            st.config.back_hold_action,
+            st.config.close_action,
+            st.config.close_hold_action,
             unpinned_rebuild,
         )
     };
@@ -1464,32 +1443,188 @@ fn refresh_ui(
     }
 
     if let Some(ref btn) = widgets.back_button {
-        let needs_ipc = matches!(
+        update_action_button_state(
+            btn,
             back_action,
-            BackAction::FocusPrevious | BackAction::ColumnLeft
+            back_hold_action,
+            ipc_connected,
+            focused_title.as_deref(),
+            show_tooltips,
         );
-        btn.set_sensitive(ipc_connected || !needs_ipc);
-        if show_tooltips {
-            btn.set_tooltip_text(Some(back_action.label()));
-        }
     }
 
     if let Some(ref btn) = widgets.close_button {
-        // Keep sensitive so hold-to-suspend works even with no open windows or without niri IPC.
-        btn.set_sensitive(true);
-        if focused_title.is_some() {
-            btn.remove_css_class("no-window");
-        } else {
-            btn.add_css_class("no-window");
+        update_action_button_state(
+            btn,
+            close_action,
+            close_hold_action,
+            ipc_connected,
+            focused_title.as_deref(),
+            show_tooltips,
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ButtonSlot {
+    Back,
+    Close,
+}
+
+impl ButtonSlot {
+    fn actions(self, config: &Config) -> (ButtonAction, ButtonAction) {
+        match self {
+            ButtonSlot::Back => (config.back_action, config.back_hold_action),
+            ButtonSlot::Close => (config.close_action, config.close_hold_action),
         }
-        if show_tooltips {
-            let tip = match (ipc_connected, focused_title) {
-                (false, _) => "Hold to suspend (waiting for niri IPC to close windows)".to_string(),
-                (true, Some(name)) => format!("Close {name} (hold to suspend)"),
-                (true, None) => "No active window (hold to suspend)".to_string(),
-            };
-            btn.set_tooltip_text(Some(&tip));
+    }
+
+    fn command(self, config: &Config, hold: bool) -> &[String] {
+        match (self, hold) {
+            (ButtonSlot::Back, false) => &config.back_command,
+            (ButtonSlot::Back, true) => &config.back_hold_command,
+            (ButtonSlot::Close, false) => &config.close_command,
+            (ButtonSlot::Close, true) => &config.close_hold_command,
         }
+    }
+}
+
+fn wire_action_button(
+    btn: &Button,
+    slot: ButtonSlot,
+    config: &Config,
+    app: &Application,
+    app_drawer: &AppDrawer,
+    state: &Rc<RefCell<DockState>>,
+    auto_hide: &Rc<AutoHideController>,
+) {
+    let (tap_action, hold_action) = slot.actions(config);
+    if config.show_tooltips {
+        let tip = button_tooltip(tap_action, hold_action, false, None);
+        btn.set_tooltip_text(Some(&tip));
+    }
+
+    let suppress_click = Rc::new(Cell::new(false));
+    let suppress_tap = Rc::clone(&suppress_click);
+    let state_tap = Rc::clone(state);
+    let hide_tap = Rc::clone(auto_hide);
+    let app_tap = app.clone();
+    let drawer_tap = app_drawer.clone();
+    btn.connect_clicked(move |_| {
+        if suppress_tap.replace(false) {
+            return;
+        }
+        let ran = run_slot_action(slot, false, &app_tap, &drawer_tap, &state_tap, &hide_tap);
+        if ran != ButtonAction::AppDrawer && ran != ButtonAction::None {
+            hide_tap.note_interaction_after_tap();
+        }
+    });
+
+    if hold_action != ButtonAction::None {
+        let hold_gesture = GestureLongPress::builder()
+            .delay_factor((f64::from(config.long_press_ms.max(650)) / 500.0).clamp(0.8, 4.0))
+            .build();
+        let suppress_lp = Rc::clone(&suppress_click);
+        let state_lp = Rc::clone(state);
+        let hide_lp = Rc::clone(auto_hide);
+        let app_lp = app.clone();
+        let drawer_lp = app_drawer.clone();
+        hold_gesture.connect_pressed(move |gesture, _, _| {
+            suppress_lp.set(true);
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            run_slot_action(slot, true, &app_lp, &drawer_lp, &state_lp, &hide_lp);
+        });
+        btn.add_controller(hold_gesture);
+    }
+}
+
+fn run_slot_action(
+    slot: ButtonSlot,
+    hold: bool,
+    app: &Application,
+    app_drawer: &AppDrawer,
+    state: &Rc<RefCell<DockState>>,
+    auto_hide: &Rc<AutoHideController>,
+) -> ButtonAction {
+    let action = {
+        let st = state.borrow();
+        let (tap_action, hold_action) = slot.actions(&st.config);
+        let selected = if hold { hold_action } else { tap_action };
+        if selected != ButtonAction::AppDrawer && selected != ButtonAction::None {
+            let cmd = slot.command(&st.config, hold);
+            actions::execute_button_action(selected, cmd, &st.config, &st.tracker);
+        }
+        selected
+    };
+    if action == ButtonAction::AppDrawer {
+        let (cfg, avail) = {
+            let st = state.borrow();
+            (st.config.clone(), resolve_available_width(&st.config))
+        };
+        let hide_open = Rc::clone(auto_hide);
+        let hide_close = Rc::clone(auto_hide);
+        app_drawer.toggle(
+            app,
+            &cfg,
+            avail,
+            move || hide_open.popover_opened(),
+            move || hide_close.popover_closed(),
+        );
+    }
+    action
+}
+
+fn update_action_button_state(
+    btn: &Button,
+    tap: ButtonAction,
+    hold: ButtonAction,
+    ipc_connected: bool,
+    focused_title: Option<&str>,
+    show_tooltips: bool,
+) {
+    btn.set_sensitive(button_is_sensitive(tap, hold, ipc_connected));
+    if tap == ButtonAction::CloseWindow && focused_title.is_none() {
+        btn.add_css_class("no-window");
+    } else {
+        btn.remove_css_class("no-window");
+    }
+    if show_tooltips {
+        let tip = button_tooltip(tap, hold, ipc_connected, focused_title);
+        btn.set_tooltip_text(Some(&tip));
+    }
+}
+
+fn button_is_sensitive(tap: ButtonAction, hold: ButtonAction, ipc_connected: bool) -> bool {
+    let tap_ready = tap != ButtonAction::None && (ipc_connected || !tap.needs_ipc());
+    let hold_ready = hold != ButtonAction::None && (ipc_connected || !hold.needs_ipc());
+    tap_ready || hold_ready
+}
+
+fn button_tooltip(
+    tap: ButtonAction,
+    hold: ButtonAction,
+    ipc_connected: bool,
+    focused_title: Option<&str>,
+) -> String {
+    let base = match (tap, ipc_connected, focused_title) {
+        (ButtonAction::CloseWindow, false, _) => {
+            if hold != ButtonAction::None && !hold.needs_ipc() {
+                return format!(
+                    "Hold: {} (waiting for niri IPC to close windows)",
+                    hold.short_label()
+                );
+            }
+            "Close Active Window (waiting for niri IPC)".to_string()
+        }
+        (ButtonAction::CloseWindow, true, Some(name)) => format!("Close {name}"),
+        (ButtonAction::CloseWindow, true, None) => "No active window".to_string(),
+        _ => tap.label().to_string(),
+    };
+
+    if hold == ButtonAction::None {
+        base
+    } else {
+        format!("{base} (hold: {})", hold.short_label())
     }
 }
 
@@ -2153,5 +2288,55 @@ Theme=Tela-circle-dark
         assert!(cands.contains(&"nautilus".to_string()));
         assert!(cands.contains(&"org.mozilla.firefox".to_string()));
         assert!(cands.contains(&"firefox".to_string()));
+    }
+
+    #[test]
+    fn computes_button_sensitivity_and_tooltips() {
+        assert!(button_is_sensitive(
+            ButtonAction::CloseWindow,
+            ButtonAction::Suspend,
+            false
+        ));
+        assert!(!button_is_sensitive(
+            ButtonAction::FocusPrevious,
+            ButtonAction::None,
+            false
+        ));
+        assert!(button_is_sensitive(
+            ButtonAction::FocusPrevious,
+            ButtonAction::QuitNiri,
+            true
+        ));
+        assert_eq!(
+            button_tooltip(
+                ButtonAction::CloseWindow,
+                ButtonAction::Suspend,
+                true,
+                Some("\"Firefox\"")
+            ),
+            "Close \"Firefox\" (hold: suspend)"
+        );
+        assert_eq!(
+            button_tooltip(
+                ButtonAction::CloseWindow,
+                ButtonAction::Suspend,
+                false,
+                None
+            ),
+            "Hold: suspend (waiting for niri IPC to close windows)"
+        );
+        assert_eq!(
+            button_tooltip(
+                ButtonAction::FocusPrevious,
+                ButtonAction::QuitNiri,
+                true,
+                None
+            ),
+            "Back (Previous Window) (hold: exit niri)"
+        );
+        assert_eq!(
+            button_tooltip(ButtonAction::FocusPrevious, ButtonAction::None, true, None),
+            "Back (Previous Window)"
+        );
     }
 }

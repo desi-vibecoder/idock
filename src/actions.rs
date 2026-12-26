@@ -1,7 +1,8 @@
-use crate::config::{BackAction, Config};
+use crate::config::{ButtonAction, Config};
 use crate::niri::{
     close_window_payload, focus_column_left_payload, focus_window_payload,
-    focus_window_previous_payload, niri_socket_path, send_request, spawn_payload, WindowTracker,
+    focus_window_previous_payload, niri_socket_path, quit_payload, send_request, spawn_payload,
+    WindowTracker,
 };
 use std::io::Write;
 use std::path::Path;
@@ -52,12 +53,28 @@ pub fn suspend_system() {
     spawn_detached("systemctl", &["suspend".to_string()]);
 }
 
-pub fn execute_back(config: &Config, tracker: &WindowTracker) {
-    match config.back_action {
-        BackAction::FocusPrevious => {
+pub fn quit_niri(skip_confirmation: bool) {
+    let Some(socket) = niri_socket_path() else {
+        eprintln!("idock: cannot exit niri — NIRI_SOCKET is not set");
+        return;
+    };
+    if let Err(err) = send_request(&socket, &quit_payload(skip_confirmation)) {
+        eprintln!("idock: exit niri failed: {err}");
+    }
+}
+
+pub fn execute_button_action(
+    action: ButtonAction,
+    custom_command: &[String],
+    config: &Config,
+    tracker: &WindowTracker,
+) {
+    match action {
+        ButtonAction::None | ButtonAction::AppDrawer => {}
+        ButtonAction::FocusPrevious => {
             focus_previous_window(tracker);
         }
-        BackAction::ColumnLeft => {
+        ButtonAction::ColumnLeft => {
             if let Some(socket) = niri_socket_path() {
                 if let Err(err) = send_request(&socket, &focus_column_left_payload()) {
                     eprintln!("idock: focus-column-left failed: {err}");
@@ -66,7 +83,7 @@ pub fn execute_back(config: &Config, tracker: &WindowTracker) {
                 eprintln!("idock: cannot focus column left — NIRI_SOCKET is not set");
             }
         }
-        BackAction::AltLeft => {
+        ButtonAction::AltLeft => {
             if !send_alt_left() {
                 if config.back_fallback_to_previous_window {
                     eprintln!(
@@ -75,12 +92,12 @@ pub fn execute_back(config: &Config, tracker: &WindowTracker) {
                     focus_previous_window(tracker);
                 } else {
                     eprintln!(
-                        "idock: install wtype (recommended), ydotool, or dotool for back_action = \"alt-left\""
+                        "idock: install wtype (recommended), ydotool, or dotool for alt-left"
                     );
                 }
             }
         }
-        BackAction::Xf86Back => {
+        ButtonAction::Xf86Back => {
             if !send_xf86_back() {
                 if config.back_fallback_to_previous_window {
                     eprintln!(
@@ -89,13 +106,24 @@ pub fn execute_back(config: &Config, tracker: &WindowTracker) {
                     focus_previous_window(tracker);
                 } else {
                     eprintln!(
-                        "idock: install wtype (recommended), ydotool, or dotool for back_action = \"xf86-back\""
+                        "idock: install wtype (recommended), ydotool, or dotool for xf86-back"
                     );
                 }
             }
         }
-        BackAction::Command => {
-            if let Some((program, args)) = config.back_command.split_first() {
+        ButtonAction::CloseWindow => {
+            if tracker.focused_window().is_some() {
+                close_active_window(tracker);
+            }
+        }
+        ButtonAction::Suspend => {
+            suspend_system();
+        }
+        ButtonAction::QuitNiri => {
+            quit_niri(config.quit_skip_confirmation);
+        }
+        ButtonAction::Command => {
+            if let Some((program, args)) = custom_command.split_first() {
                 spawn_detached(program, args);
             }
         }

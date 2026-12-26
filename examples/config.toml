@@ -41,15 +41,28 @@ show_app_drawer = true
 show_back_button = true
 show_close_button = true
 
-# Right-side Back button behavior:
+# Right-side button actions (usable for back_action, back_hold_action, close_action, close_hold_action):
+# - "none"           : disabled
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)
 # - "alt-left"       : send Alt+Left via wtype/ydotool/dotool for browser/app navigation
 # - "xf86-back"      : send XF86Back via wtype/ydotool/dotool
 # - "column-left"    : focus the column to the left in niri
-# - "command"        : run `back_command`
+# - "close-window"   : close the focused window via niri IPC
+# - "suspend"        : run `systemctl suspend`
+# - "quit-niri"      : exit niri via Action::Quit IPC (see quit_skip_confirmation)
+# - "app-drawer"     : toggle the full-display App Drawer
+# - "command"        : run the matching `*_command` list below
 back_action = "focus-previous"
-back_fallback_to_previous_window = true
 # back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
+back_hold_action = "none"
+# back_hold_command = ["swaylock"]
+back_fallback_to_previous_window = true
+
+close_action = "close-window"
+# close_command = ["niri", "msg", "action", "close-window"]
+close_hold_action = "suspend"
+# close_hold_command = ["systemctl", "poweroff"]
+quit_skip_confirmation = false # applies when an action is set to "quit-niri"
 
 # Optional terminal emulator for Terminal=true desktop entries
 # terminal = "foot"

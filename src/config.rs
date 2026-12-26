@@ -203,10 +203,24 @@ pub struct Config {
     pub show_back_button: bool,
     /// Show the Close Active Window button on the right side of the dock.
     pub show_close_button: bool,
-    /// Behavior when pressing the Back button.
-    pub back_action: BackAction,
+    /// Behavior when tapping/clicking the Back button.
+    pub back_action: ButtonAction,
     /// Custom command executed when `back_action = "command"`.
     pub back_command: Vec<String>,
+    /// Behavior when press-and-holding the Back button.
+    pub back_hold_action: ButtonAction,
+    /// Custom command executed when `back_hold_action = "command"`.
+    pub back_hold_command: Vec<String>,
+    /// Behavior when tapping/clicking the Close (`×`) button.
+    pub close_action: ButtonAction,
+    /// Custom command executed when `close_action = "command"`.
+    pub close_command: Vec<String>,
+    /// Behavior when press-and-holding the Close (`×`) button.
+    pub close_hold_action: ButtonAction,
+    /// Custom command executed when `close_hold_action = "command"`.
+    pub close_hold_command: Vec<String>,
+    /// Skip niri's confirmation dialog when an action is set to `"quit-niri"`.
+    pub quit_skip_confirmation: bool,
     /// Fall back to focusing the previous window if key injection (`wtype`/`ydotool`) is unavailable.
     pub back_fallback_to_previous_window: bool,
     /// Preferred terminal emulator for `.desktop` entries with `Terminal=true`.
@@ -236,7 +250,9 @@ pub enum LayerMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum BackAction {
+pub enum ButtonAction {
+    /// Do nothing.
+    None,
     /// Switch focus back to the previously focused window via niri IPC.
     #[default]
     FocusPrevious,
@@ -246,19 +262,57 @@ pub enum BackAction {
     Xf86Back,
     /// Focus the column to the left via niri IPC.
     ColumnLeft,
-    /// Run `back_command`.
+    /// Close the currently focused window via niri IPC.
+    CloseWindow,
+    /// Suspend the system via `systemctl suspend`.
+    Suspend,
+    /// Exit niri via `Action::Quit` IPC.
+    QuitNiri,
+    /// Toggle the full-display App Drawer.
+    AppDrawer,
+    /// Run the button slot's configured `*_command` array.
     Command,
 }
 
-impl BackAction {
+impl ButtonAction {
     pub fn label(self) -> &'static str {
         match self {
-            BackAction::FocusPrevious => "Back (Previous Window)",
-            BackAction::AltLeft => "Back (Alt+Left)",
-            BackAction::Xf86Back => "Back (XF86Back)",
-            BackAction::ColumnLeft => "Back (Column Left)",
-            BackAction::Command => "Back (Custom Command)",
+            ButtonAction::None => "No action",
+            ButtonAction::FocusPrevious => "Back (Previous Window)",
+            ButtonAction::AltLeft => "Back (Alt+Left)",
+            ButtonAction::Xf86Back => "Back (XF86Back)",
+            ButtonAction::ColumnLeft => "Back (Column Left)",
+            ButtonAction::CloseWindow => "Close Active Window",
+            ButtonAction::Suspend => "Suspend",
+            ButtonAction::QuitNiri => "Exit niri",
+            ButtonAction::AppDrawer => "App Drawer",
+            ButtonAction::Command => "Custom Command",
         }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            ButtonAction::None => "none",
+            ButtonAction::FocusPrevious => "previous window",
+            ButtonAction::AltLeft => "Alt+Left",
+            ButtonAction::Xf86Back => "XF86Back",
+            ButtonAction::ColumnLeft => "column left",
+            ButtonAction::CloseWindow => "close window",
+            ButtonAction::Suspend => "suspend",
+            ButtonAction::QuitNiri => "exit niri",
+            ButtonAction::AppDrawer => "app drawer",
+            ButtonAction::Command => "custom command",
+        }
+    }
+
+    pub fn needs_ipc(self) -> bool {
+        matches!(
+            self,
+            ButtonAction::FocusPrevious
+                | ButtonAction::ColumnLeft
+                | ButtonAction::CloseWindow
+                | ButtonAction::QuitNiri
+        )
     }
 }
 
@@ -315,8 +369,15 @@ impl Default for Config {
             show_app_drawer: true,
             show_back_button: true,
             show_close_button: true,
-            back_action: BackAction::FocusPrevious,
+            back_action: ButtonAction::FocusPrevious,
             back_command: Vec::new(),
+            back_hold_action: ButtonAction::None,
+            back_hold_command: Vec::new(),
+            close_action: ButtonAction::CloseWindow,
+            close_command: Vec::new(),
+            close_hold_action: ButtonAction::Suspend,
+            close_hold_command: Vec::new(),
+            quit_skip_confirmation: false,
             back_fallback_to_previous_window: true,
             terminal: None,
             animation_duration_ms: 140,
@@ -517,17 +578,39 @@ impl Config {
                 self.animation_duration_ms
             ));
         }
-        if self.back_action == BackAction::Command
-            && self
-                .back_command
-                .first()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true)
-        {
-            return Err(
-                "back_command must contain at least one executable when back_action = \"command\""
-                    .into(),
-            );
+        for (action_name, action, cmd_name, cmd) in [
+            (
+                "back_action",
+                self.back_action,
+                "back_command",
+                &self.back_command,
+            ),
+            (
+                "back_hold_action",
+                self.back_hold_action,
+                "back_hold_command",
+                &self.back_hold_command,
+            ),
+            (
+                "close_action",
+                self.close_action,
+                "close_command",
+                &self.close_command,
+            ),
+            (
+                "close_hold_action",
+                self.close_hold_action,
+                "close_hold_command",
+                &self.close_hold_command,
+            ),
+        ] {
+            if action == ButtonAction::Command
+                && cmd.first().map(|s| s.trim().is_empty()).unwrap_or(true)
+            {
+                return Err(format!(
+                    "{cmd_name} must contain at least one executable when {action_name} = \"command\""
+                ));
+            }
         }
         for (idx, item) in self.pinned.iter().enumerate() {
             let has_id = !item.desktop_id.trim().is_empty();
@@ -587,15 +670,28 @@ show_app_drawer = true
 show_back_button = true
 show_close_button = true
 
-# Right-side Back button behavior:
+# Right-side button actions (usable for back_action, back_hold_action, close_action, close_hold_action):
+# - "none"           : disabled
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)
 # - "alt-left"       : send Alt+Left via wtype/ydotool/dotool for browser/app navigation
 # - "xf86-back"      : send XF86Back via wtype/ydotool/dotool
 # - "column-left"    : focus the column to the left in niri
-# - "command"        : run `back_command`
+# - "close-window"   : close the focused window via niri IPC
+# - "suspend"        : run `systemctl suspend`
+# - "quit-niri"      : exit niri via Action::Quit IPC (see quit_skip_confirmation)
+# - "app-drawer"     : toggle the full-display App Drawer
+# - "command"        : run the matching `*_command` list below
 back_action = "focus-previous"
-back_fallback_to_previous_window = true
 # back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
+back_hold_action = "none"
+# back_hold_command = ["swaylock"]
+back_fallback_to_previous_window = true
+
+close_action = "close-window"
+# close_command = ["niri", "msg", "action", "close-window"]
+close_hold_action = "suspend"
+# close_hold_command = ["systemctl", "poweroff"]
+quit_skip_confirmation = false # applies when an action is set to "quit-niri"
 
 # Optional terminal emulator for Terminal=true desktop entries
 # terminal = "foot"
@@ -652,6 +748,10 @@ auto_hide = false
 touch_mode = true
 theme = "dark"
 back_action = "alt-left"
+back_hold_action = "quit-niri"
+close_hold_action = "command"
+close_hold_command = ["systemctl", "poweroff"]
+quit_skip_confirmation = true
 "##;
         let parsed = Config::from_toml_str(toml).unwrap();
         assert_eq!(parsed.icon_size, 56);
@@ -661,7 +761,15 @@ back_action = "alt-left"
         assert!(!parsed.auto_hide);
         assert!(parsed.touch_mode);
         assert_eq!(parsed.theme, ThemeMode::Dark);
-        assert_eq!(parsed.back_action, BackAction::AltLeft);
+        assert_eq!(parsed.back_action, ButtonAction::AltLeft);
+        assert_eq!(parsed.back_hold_action, ButtonAction::QuitNiri);
+        assert_eq!(parsed.close_action, ButtonAction::CloseWindow);
+        assert_eq!(parsed.close_hold_action, ButtonAction::Command);
+        assert_eq!(
+            parsed.close_hold_command,
+            vec!["systemctl".to_string(), "poweroff".to_string()]
+        );
+        assert!(parsed.quit_skip_confirmation);
         assert!(parsed.show_close_button);
         assert!(parsed.show_back_button);
     }
@@ -702,9 +810,16 @@ back_action = "alt-left"
     }
 
     #[test]
-    fn rejects_command_back_action_without_command() {
-        let err = Config::from_toml_str("back_action = \"command\"").unwrap_err();
-        assert!(err.contains("back_command"));
+    fn rejects_command_button_actions_without_command() {
+        for (action_key, cmd_key) in [
+            ("back_action", "back_command"),
+            ("back_hold_action", "back_hold_command"),
+            ("close_action", "close_command"),
+            ("close_hold_action", "close_hold_command"),
+        ] {
+            let err = Config::from_toml_str(&format!("{action_key} = \"command\"")).unwrap_err();
+            assert!(err.contains(cmd_key), "expected {cmd_key} in {err}");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ An **iPadOS-style floating dock** built in **Rust** with **GTK4** and **gtk4-lay
 - **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
 - **Right: App Drawer, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
   - **App Drawer (`⠿`, toggle with `show_app_drawer = true`)** — opens a full-display `Overlay` launcher listing all visible installed `.desktop` applications with live search, kinetic touch scrolling, and Enter-to-launch; dismiss with `×`, `Escape`, or tapping empty space.
-  - **Close (`×`)** — closes the active window on tap/click. **Press and hold `×`** (touch or mouse) to suspend the system via `systemctl suspend` (works even with no windows open or when niri IPC is unavailable).
+  - **Back (`‹`) & Close (`×`)** — configurable tap and press-and-hold actions in `config.toml` (`back_action`, `back_hold_action`, `close_action`, `close_hold_action`, plus matching `*_command` arrays). Defaults: Back focuses the previous window (`back_hold_action = "none"`); Close closes the active window on tap and runs `systemctl suspend` on hold.
 - **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions.
 
 ## Dependencies
@@ -119,17 +119,28 @@ On narrow displays (such as phones running OrchardLinux / Arch Linux ARM), `fit_
 
 Note: When `auto_hide = true`, `exclusive_zone` is automatically disabled so tiled windows can occupy the full screen height underneath the auto-hiding dock.
 
-### Back button modes
+### Back & Close button actions
 
-Configure `back_action` in `config.toml`:
+Both the Back (`‹`) and Close (`×`) buttons support independent tap and press-and-hold actions in `config.toml`:
+
+- `back_action` *(default `"focus-previous"`)* / `back_command`
+- `back_hold_action` *(default `"none"`)* / `back_hold_command`
+- `close_action` *(default `"close-window"`)* / `close_command`
+- `close_hold_action` *(default `"suspend"`)* / `close_hold_command`
+- `quit_skip_confirmation` *(default `false` — skips niri's exit confirmation dialog when any slot is `"quit-niri"`)*
 
 | Value | Behavior | Extra tools |
 | --- | --- | --- |
-| `"focus-previous"` *(default)* | Focus the previously focused window using niri IPC (tracked focus history, with native `FocusWindowPrevious` fallback). | None |
+| `"none"` | Disabled (no action). | None |
+| `"focus-previous"` | Focus the previously focused window using niri IPC (with native `FocusWindowPrevious` fallback). | None |
 | `"alt-left"` | Sends `Alt+Left` for browser/file-manager back navigation. | `wtype`, `ydotool`, or `dotool` |
 | `"xf86-back"` | Sends `XF86Back` key. | `wtype`, `ydotool`, or `dotool` |
 | `"column-left"` | Calls niri `FocusColumnLeft`. | None |
-| `"command"` | Runs custom `back_command = ["..."]`. | User-defined |
+| `"close-window"` | Closes the currently focused window via niri IPC. | None |
+| `"suspend"` | Runs `systemctl suspend`. | `systemd` |
+| `"quit-niri"` | Exits niri via `Action::Quit`. | None |
+| `"app-drawer"` | Toggles the full-display App Drawer. | None |
+| `"command"` | Runs the matching `*_command = ["..."]` array. | User-defined |
 
 When `back_fallback_to_previous_window = true`, `alt-left` and `xf86-back` fall back to focusing the previous window if no key-injection tool is installed.
 
