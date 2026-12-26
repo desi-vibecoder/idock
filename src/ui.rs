@@ -734,7 +734,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         let icon = create_vector_icon(icon_draw_size, draw_close_icon);
         btn.set_child(Some(&icon));
         if config.show_tooltips {
-            btn.set_tooltip_text(Some("Close Active Window (hold to exit niri)"));
+            btn.set_tooltip_text(Some("Close Active Window (hold to suspend)"));
         }
 
         let suppress_close_click = Rc::new(Cell::new(false));
@@ -754,18 +754,17 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             hide_ref.note_interaction_after_tap();
         });
 
-        // Press and hold the X button (touch or mouse) to exit niri.
-        let quit_hold = GestureLongPress::builder()
+        // Press and hold the X button (touch or mouse) to suspend the system.
+        let suspend_hold = GestureLongPress::builder()
             .delay_factor((f64::from(config.long_press_ms.max(650)) / 500.0).clamp(0.8, 4.0))
             .build();
-        let skip_confirmation = config.quit_skip_confirmation;
         let suppress_lp = Rc::clone(&suppress_close_click);
-        quit_hold.connect_pressed(move |gesture, _, _| {
+        suspend_hold.connect_pressed(move |gesture, _, _| {
             suppress_lp.set(true);
             gesture.set_state(gtk4::EventSequenceState::Claimed);
-            actions::quit_niri(skip_confirmation);
+            actions::suspend_system();
         });
-        btn.add_controller(quit_hold);
+        btn.add_controller(suspend_hold);
 
         actions_box.append(&btn);
         (Some(btn), Some(icon))
@@ -1476,8 +1475,8 @@ fn refresh_ui(
     }
 
     if let Some(ref btn) = widgets.close_button {
-        // Keep sensitive while IPC is connected so hold-to-exit works with no open windows.
-        btn.set_sensitive(ipc_connected);
+        // Keep sensitive so hold-to-suspend works even with no open windows or without niri IPC.
+        btn.set_sensitive(true);
         if focused_title.is_some() {
             btn.remove_css_class("no-window");
         } else {
@@ -1485,11 +1484,9 @@ fn refresh_ui(
         }
         if show_tooltips {
             let tip = match (ipc_connected, focused_title) {
-                (false, _) => {
-                    "Close Active Window / Hold to exit niri (waiting for niri IPC)".to_string()
-                }
-                (true, Some(name)) => format!("Close {name} (hold to exit niri)"),
-                (true, None) => "No active window (hold to exit niri)".to_string(),
+                (false, _) => "Hold to suspend (waiting for niri IPC to close windows)".to_string(),
+                (true, Some(name)) => format!("Close {name} (hold to suspend)"),
+                (true, None) => "No active window (hold to suspend)".to_string(),
             };
             btn.set_tooltip_text(Some(&tip));
         }

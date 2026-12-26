@@ -40,7 +40,6 @@ show_unpinned_running = false
 show_app_drawer = true
 show_back_button = true
 show_close_button = true
-quit_skip_confirmation = false # set true to skip niri exit confirmation dialog
 
 # Right-side Back button behavior:
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)

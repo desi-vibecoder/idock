@@ -203,8 +203,6 @@ pub struct Config {
     pub show_back_button: bool,
     /// Show the Close Active Window button on the right side of the dock.
     pub show_close_button: bool,
-    /// Skip niri's confirmation dialog when press-and-holding the Close button to exit niri.
-    pub quit_skip_confirmation: bool,
     /// Behavior when pressing the Back button.
     pub back_action: BackAction,
     /// Custom command executed when `back_action = "command"`.
@@ -317,7 +315,6 @@ impl Default for Config {
             show_app_drawer: true,
             show_back_button: true,
             show_close_button: true,
-            quit_skip_confirmation: false,
             back_action: BackAction::FocusPrevious,
             back_command: Vec::new(),
             back_fallback_to_previous_window: true,
@@ -589,7 +586,6 @@ show_unpinned_running = false
 show_app_drawer = true
 show_back_button = true
 show_close_button = true
-quit_skip_confirmation = false # set true to skip niri exit confirmation dialog
 
 # Right-side Back button behavior:
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)

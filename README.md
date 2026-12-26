@@ -20,7 +20,7 @@ An **iPadOS-style floating dock** built in **Rust** with **GTK4** and **gtk4-lay
 - **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
 - **Right: App Drawer, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
   - **App Drawer (`⠿`, toggle with `show_app_drawer = true`)** — opens a full-display `Overlay` launcher listing all visible installed `.desktop` applications with live search, kinetic touch scrolling, and Enter-to-launch; dismiss with `×`, `Escape`, or tapping empty space.
-  - **Close (`×`)** — closes the active window on tap/click. **Press and hold `×`** (touch or mouse) to trigger niri's exit (`Action::Quit`; works even with no windows open — set `quit_skip_confirmation = true` to skip niri's confirmation dialog on keyboardless touchscreens).
+  - **Close (`×`)** — closes the active window on tap/click. **Press and hold `×`** (touch or mouse) to suspend the system via `systemctl suspend` (works even with no windows open or when niri IPC is unavailable).
 - **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions.
 
 ## Dependencies

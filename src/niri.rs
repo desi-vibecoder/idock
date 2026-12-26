@@ -267,16 +267,6 @@ pub fn spawn_payload(command: &[String]) -> serde_json::Value {
     })
 }
 
-pub fn quit_payload(skip_confirmation: bool) -> serde_json::Value {
-    json!({
-        "Action": {
-            "Quit": {
-                "skip_confirmation": skip_confirmation
-            }
-        }
-    })
-}
-
 pub fn send_request(socket_path: &Path, payload: &serde_json::Value) -> Result<(), String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| {
         format!(
@@ -584,14 +574,6 @@ mod tests {
         assert_eq!(
             spawn_payload(&["firefox".into()]),
             json!({"Action": {"Spawn": {"command": ["firefox"]}}})
-        );
-        assert_eq!(
-            quit_payload(false),
-            json!({"Action": {"Quit": {"skip_confirmation": false}}})
-        );
-        assert_eq!(
-            quit_payload(true),
-            json!({"Action": {"Quit": {"skip_confirmation": true}}})
         );
     }
 
