@@ -18,7 +18,18 @@ theme = "auto"            # "auto" | "dark" | "light"
 layer = "top"             # "top" | "overlay"
 exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140
-# monitor = "eDP-1"       # run `idock --list-monitors` to find connector names
+# monitor = "eDP-1"       # connector name, comma list ("eDP-1,HDMI-A-1"), or "all"
+# monitors = ["eDP-1", "HDMI-A-1"] # explicit list (overrides `monitor` when non-empty)
+multi_monitor_mode = "dependent"   # "dependent" (mirrored) | "independent" (per-monitor configs)
+# [[monitor_configs]]
+# monitor = "HDMI-A-1"
+# config = "external.toml" # optional standalone config file (relative to this config dir)
+# icon_size = 56           # inline overrides apply on top of `config` or main config
+# bg_color = "#11111b"
+# [[monitor_configs.pinned]]
+# desktop_id = "firefox"
+# name = "Firefox"
+# icon = "firefox"
 
 # Auto-hide (hover bottom edge, tap handle, or swipe up to reveal; swipe down to hide)
 auto_hide = true

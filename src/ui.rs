@@ -1,5 +1,5 @@
 use crate::actions;
-use crate::config::{ButtonAction, Config, LayerMode, ThemeMode};
+use crate::config::{ButtonAction, Config, LayerMode, MonitorSelection, ThemeMode};
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
 use crate::drawer::AppDrawer;
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
@@ -27,8 +27,39 @@ const TOUCH_AFTER_INTERACTION_MS: u64 = 2200;
 const SWIPE_UP_THRESHOLD: f64 = -18.0;
 const SWIPE_DOWN_THRESHOLD: f64 = 24.0;
 
+struct SharedContext {
+    app: Application,
+    base_config: Config,
+    base_config_path: PathBuf,
+    desktop_entries: HashMap<String, DesktopEntry>,
+    tracker: WindowTracker,
+    ipc_connected: bool,
+    next_scope_id: usize,
+    instances: HashMap<usize, Rc<DockInstance>>,
+}
+
+struct DockInstance {
+    window: ApplicationWindow,
+    app_drawer: AppDrawer,
+    state: Rc<RefCell<DockState>>,
+    widgets: Rc<DockWidgets>,
+    auto_hide: Rc<AutoHideController>,
+}
+
+impl DockInstance {
+    fn close(&self) {
+        self.app_drawer.close();
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_remove_provider_for_display(&display, &self.widgets.css_provider);
+        }
+        self.window.close();
+    }
+}
+
 struct DockState {
     config: Config,
+    scope_class: String,
+    target_monitor: Option<gdk::Monitor>,
     desktop_entries: HashMap<String, DesktopEntry>,
     pinned_apps: Vec<ResolvedApp>,
     tracker: WindowTracker,
@@ -505,14 +536,319 @@ impl AutoHideController {
     }
 }
 
-pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathBuf>) {
+pub fn build_ui(
+    app: &Application,
+    config: Config,
+    custom_css_path: Option<PathBuf>,
+    base_config_path: PathBuf,
+) {
     apply_icon_theme(&config);
-    let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
-    let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
+    if let (Some(css_path), Some(display)) = (custom_css_path.as_deref(), gdk::Display::default()) {
+        let user_provider = CssProvider::new();
+        user_provider.load_from_path(css_path);
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &user_provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+        );
+    }
 
-    let initial_width = resolve_available_width(&config);
+    let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
+    let shared = Rc::new(RefCell::new(SharedContext {
+        app: app.clone(),
+        base_config: config,
+        base_config_path,
+        desktop_entries: entries,
+        tracker: WindowTracker::default(),
+        ipc_connected: false,
+        next_scope_id: 0,
+        instances: HashMap::new(),
+    }));
+
+    reconcile_monitors(&shared);
+
+    // React dynamically to monitor hot-plug, rotation, or scale changes.
+    if let Some(display) = gdk::Display::default() {
+        let watched_monitors = Rc::new(RefCell::new(HashSet::<usize>::new()));
+        let attach_geometry_watchers = {
+            let watched = Rc::clone(&watched_monitors);
+            let shared_w = Rc::clone(&shared);
+            move || {
+                let Some(disp) = gdk::Display::default() else {
+                    return;
+                };
+                let monitors = disp.monitors();
+                for idx in 0..monitors.n_items() {
+                    if let Some(obj) = monitors.item(idx) {
+                        if let Ok(monitor) = obj.downcast::<gdk::Monitor>() {
+                            let ptr = monitor.as_ptr() as usize;
+                            if watched.borrow_mut().insert(ptr) {
+                                let shared_g = Rc::clone(&shared_w);
+                                monitor.connect_geometry_notify(move |_| {
+                                    let targets: Vec<Rc<DockInstance>> = {
+                                        let ctx = shared_g.borrow();
+                                        ctx.instances
+                                            .get(&ptr)
+                                            .cloned()
+                                            .into_iter()
+                                            .chain(ctx.instances.get(&0).cloned())
+                                            .collect()
+                                    };
+                                    for inst in targets {
+                                        apply_responsive_layout(&inst.state, &inst.widgets);
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        attach_geometry_watchers();
+
+        let shared_m = Rc::clone(&shared);
+        display.monitors().connect_items_changed(move |_, _, _, _| {
+            reconcile_monitors(&shared_m);
+            attach_geometry_watchers();
+            let instances: Vec<Rc<DockInstance>> =
+                shared_m.borrow().instances.values().cloned().collect();
+            for inst in instances {
+                apply_responsive_layout(&inst.state, &inst.widgets);
+            }
+        });
+    }
+
+    // React to system dark/light preference changes for instances with theme = "auto".
+    if let Some(settings) = Settings::default() {
+        let shared_s = Rc::clone(&shared);
+        settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
+            let instances: Vec<Rc<DockInstance>> =
+                shared_s.borrow().instances.values().cloned().collect();
+            for inst in instances {
+                let st = inst.state.borrow();
+                if st.config.theme != ThemeMode::Auto {
+                    continue;
+                }
+                let is_dark =
+                    style::resolve_is_dark(&st.config, s.is_gtk_application_prefer_dark_theme());
+                let layout = inst.widgets.last_layout.borrow();
+                inst.widgets
+                    .css_provider
+                    .load_from_string(&style::generate_css(
+                        &st.config,
+                        is_dark,
+                        &layout,
+                        &st.scope_class,
+                    ));
+            }
+        });
+    }
+
+    // Start one resilient niri IPC EventStream thread shared by all dock instances.
+    let (tx, rx) = async_channel::unbounded::<IpcMessage>();
+    niri::spawn_event_listener(niri::niri_socket_path(), tx);
+
+    let shared_ipc = Rc::clone(&shared);
+    let logged_disconnect = Cell::new(false);
+    glib::spawn_future_local(async move {
+        while let Ok(msg) = rx.recv().await {
+            let (instances, connected, tracker_snapshot, just_connected) = {
+                let mut ctx = shared_ipc.borrow_mut();
+                let mut just_connected = false;
+                match msg {
+                    IpcMessage::Connected => {
+                        logged_disconnect.set(false);
+                        ctx.ipc_connected = true;
+                        just_connected = true;
+                    }
+                    IpcMessage::Disconnected(reason) => {
+                        if !logged_disconnect.replace(true) {
+                            eprintln!("idock: niri IPC disconnected: {reason}");
+                        }
+                        ctx.ipc_connected = false;
+                    }
+                    IpcMessage::Event(event) => {
+                        ctx.tracker.apply(event);
+                    }
+                }
+                (
+                    ctx.instances.values().cloned().collect::<Vec<_>>(),
+                    ctx.ipc_connected,
+                    ctx.tracker.clone(),
+                    just_connected,
+                )
+            };
+
+            for inst in instances {
+                {
+                    let mut st = inst.state.borrow_mut();
+                    st.ipc_connected = connected;
+                    st.tracker = tracker_snapshot.clone();
+                }
+                if just_connected {
+                    apply_responsive_layout(&inst.state, &inst.widgets);
+                }
+                refresh_ui(&inst.state, &inst.widgets, &inst.auto_hide);
+            }
+        }
+    });
+}
+
+fn resolve_target_monitors(base_config: &Config) -> (Vec<(usize, Option<gdk::Monitor>)>, bool) {
+    let selection = base_config.target_monitor_specs();
+    let Some(display) = gdk::Display::default() else {
+        return (vec![(0, None)], false);
+    };
+    let is_wayland = display.backend().is_wayland();
+    if !is_wayland || !gtk4_layer_shell::is_supported() {
+        return (vec![(0, None)], false);
+    }
+
+    let monitors = display.monitors();
+    let mut matched = Vec::new();
+    let mut seen = HashSet::new();
+    let mut missing = Vec::new();
+
+    match selection {
+        MonitorSelection::Default => {
+            return (vec![(0, None)], true);
+        }
+        MonitorSelection::All => {
+            for idx in 0..monitors.n_items() {
+                if let Some(obj) = monitors.item(idx) {
+                    if let Ok(mon) = obj.downcast::<gdk::Monitor>() {
+                        let key = mon.as_ptr() as usize;
+                        if seen.insert(key) {
+                            matched.push((key, Some(mon)));
+                        }
+                    }
+                }
+            }
+        }
+        MonitorSelection::List(specs) => {
+            for spec in specs {
+                if let Some(mon) = find_monitor(&spec) {
+                    let key = mon.as_ptr() as usize;
+                    if seen.insert(key) {
+                        matched.push((key, Some(mon)));
+                    }
+                } else {
+                    missing.push(spec);
+                }
+            }
+        }
+    }
+
+    if !missing.is_empty() {
+        eprintln!(
+            "idock: warning: monitor(s) not found: {} (run `idock --list-monitors` to see names)",
+            missing.join(", ")
+        );
+    }
+    if matched.is_empty() {
+        matched.push((0, None));
+    }
+    (matched, true)
+}
+
+fn reconcile_monitors(shared: &Rc<RefCell<SharedContext>>) {
+    let (base_config, targets, layer_shell_active, base_path, entries, tracker, ipc_connected) = {
+        let ctx = shared.borrow();
+        let (targets, layer_shell_active) = resolve_target_monitors(&ctx.base_config);
+        (
+            ctx.base_config.clone(),
+            targets,
+            layer_shell_active,
+            ctx.base_config_path.clone(),
+            ctx.desktop_entries.clone(),
+            ctx.tracker.clone(),
+            ctx.ipc_connected,
+        )
+    };
+
+    let desired_keys: HashSet<usize> = targets.iter().map(|(k, _)| *k).collect();
+    let removed: Vec<Rc<DockInstance>> = {
+        let mut ctx = shared.borrow_mut();
+        let stale_keys: Vec<usize> = ctx
+            .instances
+            .keys()
+            .copied()
+            .filter(|k| !desired_keys.contains(k))
+            .collect();
+        stale_keys
+            .into_iter()
+            .filter_map(|k| ctx.instances.remove(&k))
+            .collect()
+    };
+    for inst in removed {
+        inst.close();
+    }
+
+    for (key, target_mon) in targets {
+        let already_exists = shared.borrow().instances.contains_key(&key);
+        if already_exists {
+            continue;
+        }
+        let scope_class = {
+            let mut ctx = shared.borrow_mut();
+            let id = ctx.next_scope_id;
+            ctx.next_scope_id = ctx.next_scope_id.saturating_add(1);
+            format!("idock-mon-{id}")
+        };
+        let app = shared.borrow().app.clone();
+        let (conn, model, desc) = target_mon
+            .as_ref()
+            .map(|m| {
+                (
+                    m.connector().map(|s| s.to_string()),
+                    m.model().map(|s| s.to_string()),
+                    m.description().map(|s| s.to_string()),
+                )
+            })
+            .unwrap_or((None, None, None));
+
+        let inst_config = match base_config.resolve_for_monitor(
+            conn.as_deref(),
+            model.as_deref(),
+            desc.as_deref(),
+            Some(&base_path),
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                eprintln!("idock: warning: {err}; falling back to main config for this monitor");
+                base_config.clone()
+            }
+        };
+
+        let inst = spawn_dock_instance(
+            &app,
+            inst_config,
+            scope_class,
+            target_mon,
+            layer_shell_active,
+            entries.clone(),
+            tracker.clone(),
+            ipc_connected,
+        );
+        shared.borrow_mut().instances.insert(key, inst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_dock_instance(
+    app: &Application,
+    config: Config,
+    scope_class: String,
+    target_monitor: Option<gdk::Monitor>,
+    layer_shell_active: bool,
+    entries: HashMap<String, DesktopEntry>,
+    tracker: WindowTracker,
+    ipc_connected: bool,
+) -> Rc<DockInstance> {
+    let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
+    let initial_width = resolve_available_width(&config, target_monitor.as_ref());
     let initial_layout = style::compute_layout(&config, initial_width, pinned_apps.len());
-    let css_provider = install_css(&config, &initial_layout, custom_css_path.as_deref());
+    let css_provider = install_css(&config, &initial_layout, &scope_class);
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -523,11 +859,8 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         .default_height(1)
         .build();
     window.add_css_class("idock-window");
+    window.add_css_class(&scope_class);
 
-    let is_wayland = gdk::Display::default()
-        .map(|d| d.backend().is_wayland())
-        .unwrap_or(false);
-    let layer_shell_active = is_wayland && gtk4_layer_shell::is_supported();
     if layer_shell_active {
         window.init_layer_shell();
         window.set_namespace(Some("idock"));
@@ -550,7 +883,11 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
             window.set_exclusive_zone(0);
         }
 
-        apply_configured_monitor(&window, config.monitor.as_deref(), true);
+        if let Some(ref mon) = target_monitor {
+            window.set_monitor(Some(mon));
+        } else {
+            apply_configured_monitor(&window, config.monitor.as_deref(), false);
+        }
     } else {
         eprintln!(
             "idock: note: compositor does not support wlr-layer-shell; opening as normal window"
@@ -593,10 +930,12 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
 
     let state = Rc::new(RefCell::new(DockState {
         config: config.clone(),
+        scope_class: scope_class.clone(),
+        target_monitor,
         desktop_entries: entries,
         pinned_apps: pinned_apps.clone(),
-        tracker: WindowTracker::default(),
-        ipc_connected: false,
+        tracker,
+        ipc_connected,
         unpinned_signature: Vec::new(),
     }));
 
@@ -673,24 +1012,33 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_drawer_icon);
         btn.set_child(Some(&icon));
-        if config.show_tooltips {
-            btn.set_tooltip_text(Some("App Drawer"));
-        }
+        set_tooltip_enabled(
+            &btn,
+            Some("App Drawer"),
+            config.show_tooltips && !config.touch_mode,
+        );
         let app_handle = app.clone();
         let drawer_ref = app_drawer.clone();
         let state_ref = Rc::clone(&state);
         let hide_ref = Rc::clone(&auto_hide);
         btn.connect_clicked(move |_| {
-            let (cfg, avail) = {
+            let (cfg, target_mon, avail, scope) = {
                 let st = state_ref.borrow();
-                (st.config.clone(), resolve_available_width(&st.config))
+                (
+                    st.config.clone(),
+                    st.target_monitor.clone(),
+                    resolve_available_width(&st.config, st.target_monitor.as_ref()),
+                    st.scope_class.clone(),
+                )
             };
             let hide_open = Rc::clone(&hide_ref);
             let hide_close = Rc::clone(&hide_ref);
             drawer_ref.toggle(
                 &app_handle,
                 &cfg,
+                target_mon.as_ref(),
                 avail,
+                &scope,
                 move || hide_open.popover_opened(),
                 move || hide_close.popover_closed(),
             );
@@ -844,7 +1192,7 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
     }
 
     let widgets = Rc::new(DockWidgets {
-        css_provider: css_provider.clone(),
+        css_provider,
         pill,
         pinned_box,
         pinned_slots: Rc::new(RefCell::new(pinned_slots)),
@@ -861,107 +1209,21 @@ pub fn build_ui(app: &Application, config: Config, custom_css_path: Option<PathB
         last_layout: RefCell::new(initial_layout),
     });
 
-    // React dynamically to monitor hot-plug, rotation, or scale changes.
-    if let Some(display) = gdk::Display::default() {
-        let watched_monitors = Rc::new(RefCell::new(HashSet::<usize>::new()));
-        let attach_geometry_watchers = {
-            let watched = Rc::clone(&watched_monitors);
-            let state_w = Rc::clone(&state);
-            let widgets_w = Rc::clone(&widgets);
-            move || {
-                let Some(disp) = gdk::Display::default() else {
-                    return;
-                };
-                let monitors = disp.monitors();
-                for idx in 0..monitors.n_items() {
-                    if let Some(obj) = monitors.item(idx) {
-                        if let Ok(monitor) = obj.downcast::<gdk::Monitor>() {
-                            let ptr = monitor.as_ptr() as usize;
-                            if watched.borrow_mut().insert(ptr) {
-                                let state_g = Rc::clone(&state_w);
-                                let widgets_g = Rc::clone(&widgets_w);
-                                monitor.connect_geometry_notify(move |_| {
-                                    apply_responsive_layout(&state_g, &widgets_g);
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        attach_geometry_watchers();
-
-        let win_weak = window.downgrade();
-        let monitor_spec = config.monitor.clone();
-        let state_m = Rc::clone(&state);
-        let widgets_m = Rc::clone(&widgets);
-        display.monitors().connect_items_changed(move |_, _, _, _| {
-            if layer_shell_active {
-                if let Some(win) = win_weak.upgrade() {
-                    apply_configured_monitor(&win, monitor_spec.as_deref(), false);
-                }
-            }
-            attach_geometry_watchers();
-            apply_responsive_layout(&state_m, &widgets_m);
-        });
-    }
-
-    // React to system dark/light preference changes when theme = "auto" and no custom bg_color overrides contrast.
-    if config.theme == ThemeMode::Auto {
-        if let Some(settings) = Settings::default() {
-            let state_s = Rc::clone(&state);
-            let widgets_s = Rc::clone(&widgets);
-            settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
-                let st = state_s.borrow();
-                let is_dark =
-                    style::resolve_is_dark(&st.config, s.is_gtk_application_prefer_dark_theme());
-                let layout = widgets_s.last_layout.borrow();
-                widgets_s
-                    .css_provider
-                    .load_from_string(&style::generate_css(&st.config, is_dark, &layout));
-            });
-        }
-    }
-
-    // Initial state sync before IPC connects.
     refresh_ui(&state, &widgets, &auto_hide);
-
-    // Start resilient niri IPC EventStream thread.
-    let (tx, rx) = async_channel::unbounded::<IpcMessage>();
-    niri::spawn_event_listener(niri::niri_socket_path(), tx);
-
-    let state_ipc = Rc::clone(&state);
-    let widgets_ipc = Rc::clone(&widgets);
-    let hide_ipc = Rc::clone(&auto_hide);
-    let logged_disconnect = Cell::new(false);
-    glib::spawn_future_local(async move {
-        while let Ok(msg) = rx.recv().await {
-            match msg {
-                IpcMessage::Connected => {
-                    logged_disconnect.set(false);
-                    state_ipc.borrow_mut().ipc_connected = true;
-                    apply_responsive_layout(&state_ipc, &widgets_ipc);
-                }
-                IpcMessage::Disconnected(reason) => {
-                    if !logged_disconnect.replace(true) {
-                        eprintln!("idock: niri IPC disconnected: {reason}");
-                    }
-                    state_ipc.borrow_mut().ipc_connected = false;
-                }
-                IpcMessage::Event(event) => {
-                    state_ipc.borrow_mut().tracker.apply(event);
-                }
-            }
-            refresh_ui(&state_ipc, &widgets_ipc, &hide_ipc);
-        }
-    });
-
     window.present();
     apply_responsive_layout(&state, &widgets);
+
+    Rc::new(DockInstance {
+        window,
+        app_drawer,
+        state,
+        widgets,
+        auto_hide,
+    })
 }
 
 fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidgets>) {
-    let (config, pinned_count, unpinned_count) = {
+    let (config, scope_class, target_monitor, pinned_count, unpinned_count) = {
         let st = state.borrow();
         let extra = if st.config.show_unpinned_running {
             widgets.unpinned_slots.borrow().len()
@@ -970,12 +1232,14 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
         };
         (
             st.config.clone(),
+            st.scope_class.clone(),
+            st.target_monitor.clone(),
             widgets.pinned_slots.borrow().len(),
             extra,
         )
     };
     let app_count = pinned_count + unpinned_count;
-    let avail = resolve_available_width(&config);
+    let avail = resolve_available_width(&config, target_monitor.as_ref());
     let mut new_layout = style::compute_layout(&config, avail, app_count);
     if pinned_count > 0 && unpinned_count > 0 {
         new_layout.apps_min_width = (new_layout.apps_natural_width(app_count)
@@ -995,9 +1259,12 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
         .map(|s| s.is_gtk_application_prefer_dark_theme())
         .unwrap_or(true);
     let is_dark = style::resolve_is_dark(&config, prefer_dark);
-    widgets
-        .css_provider
-        .load_from_string(&style::generate_css(&config, is_dark, &new_layout));
+    widgets.css_provider.load_from_string(&style::generate_css(
+        &config,
+        is_dark,
+        &new_layout,
+        &scope_class,
+    ));
 
     widgets.pill.set_spacing(new_layout.item_spacing);
     widgets.pinned_box.set_spacing(new_layout.item_spacing);
@@ -1036,7 +1303,14 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
     }
 }
 
-fn resolve_available_width(config: &Config) -> Option<i32> {
+fn resolve_available_width(config: &Config, target_monitor: Option<&gdk::Monitor>) -> Option<i32> {
+    if let Some(mon) = target_monitor {
+        let w = mon.geometry().width();
+        if w > 0 {
+            return Some(w);
+        }
+    }
+
     if let Some(display) = gdk::Display::default() {
         let monitor = config
             .monitor
@@ -1112,14 +1386,16 @@ fn create_app_slot(
     container.set_halign(Align::Center);
     container.set_valign(Align::End);
 
-    let icon = load_app_icon(resolved, icon_size);
+    let icon = load_app_icon_for_theme(resolved, icon_size, config.icon_theme.as_deref());
     let button = Button::new();
     button.add_css_class("idock-app-btn");
     button.set_focusable(false);
     button.set_child(Some(icon.widget()));
-    if config.show_tooltips {
-        button.set_tooltip_text(Some(&resolved.name));
-    }
+    set_tooltip_enabled(
+        &button,
+        Some(&resolved.name),
+        config.show_tooltips && !config.touch_mode,
+    );
 
     let dot = GtkBox::new(Orientation::Horizontal, 0);
     dot.add_css_class("idock-dot");
@@ -1210,8 +1486,10 @@ fn show_app_popover(
     state: &Rc<RefCell<DockState>>,
     auto_hide: &Rc<AutoHideController>,
 ) {
+    let scope_class = state.borrow().scope_class.clone();
     let popover = Popover::new();
     popover.add_css_class("idock-popover");
+    popover.add_css_class(&scope_class);
     popover.set_has_arrow(true);
     popover.set_position(PositionType::Top);
     popover.set_parent(anchor);
@@ -1376,7 +1654,7 @@ fn refresh_ui(
             focused_title,
             st.ipc_connected,
             st.tracker.has_windows(),
-            st.config.show_tooltips,
+            st.config.show_tooltips && !st.config.touch_mode,
             st.config.back_action,
             st.config.back_hold_action,
             st.config.close_action,
@@ -1465,6 +1743,16 @@ fn refresh_ui(
     }
 }
 
+fn set_tooltip_enabled(widget: &impl WidgetExt, text: Option<&str>, enabled: bool) {
+    if !enabled {
+        widget.set_has_tooltip(false);
+        return;
+    }
+    if widget.tooltip_text().as_deref() != text {
+        widget.set_tooltip_text(text);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ButtonSlot {
     Back,
@@ -1499,10 +1787,8 @@ fn wire_action_button(
     auto_hide: &Rc<AutoHideController>,
 ) {
     let (tap_action, hold_action) = slot.actions(config);
-    if config.show_tooltips {
-        let tip = button_tooltip(tap_action, hold_action, false, None);
-        btn.set_tooltip_text(Some(&tip));
-    }
+    let tip = button_tooltip(tap_action, hold_action, false, None);
+    set_tooltip_enabled(btn, Some(&tip), config.show_tooltips && !config.touch_mode);
 
     let suppress_click = Rc::new(Cell::new(false));
     let suppress_tap = Rc::clone(&suppress_click);
@@ -1557,16 +1843,23 @@ fn run_slot_action(
         selected
     };
     if action == ButtonAction::AppDrawer {
-        let (cfg, avail) = {
+        let (cfg, target_mon, avail, scope) = {
             let st = state.borrow();
-            (st.config.clone(), resolve_available_width(&st.config))
+            (
+                st.config.clone(),
+                st.target_monitor.clone(),
+                resolve_available_width(&st.config, st.target_monitor.as_ref()),
+                st.scope_class.clone(),
+            )
         };
         let hide_open = Rc::clone(auto_hide);
         let hide_close = Rc::clone(auto_hide);
         app_drawer.toggle(
             app,
             &cfg,
+            target_mon.as_ref(),
             avail,
+            &scope,
             move || hide_open.popover_opened(),
             move || hide_close.popover_closed(),
         );
@@ -1590,7 +1883,9 @@ fn update_action_button_state(
     }
     if show_tooltips {
         let tip = button_tooltip(tap, hold, ipc_connected, focused_title);
-        btn.set_tooltip_text(Some(&tip));
+        set_tooltip_enabled(btn, Some(&tip), true);
+    } else {
+        set_tooltip_enabled(btn, None, false);
     }
 }
 
@@ -1656,7 +1951,9 @@ fn apply_slot_state(
         } else {
             slot.app.name.clone()
         };
-        slot.button.set_tooltip_text(Some(&tip));
+        set_tooltip_enabled(&slot.button, Some(&tip), true);
+    } else {
+        set_tooltip_enabled(&slot.button, None, false);
     }
 }
 
@@ -1909,15 +2206,48 @@ fn icon_lookup_candidates(app: &ResolvedApp) -> Vec<String> {
     candidates
 }
 
-pub(crate) fn load_app_icon(app: &ResolvedApp, icon_size: i32) -> AppIconWidget {
-    // Check the active GTK icon theme first so icon packs can override absolute .desktop paths.
+pub(crate) fn load_app_icon_for_theme(
+    app: &ResolvedApp,
+    icon_size: i32,
+    theme_override: Option<&str>,
+) -> AppIconWidget {
+    // Check the active (or monitor-specific) GTK icon theme first so icon packs can override absolute .desktop paths.
     if let Some(display) = gdk::Display::default() {
-        let theme = gtk4::IconTheme::for_display(&display);
-        for candidate in icon_lookup_candidates(app) {
-            if theme.has_icon(&candidate) {
-                let img = Image::from_icon_name(&candidate);
-                img.set_pixel_size(icon_size);
-                return AppIconWidget::Image(img);
+        let display_theme = gtk4::IconTheme::for_display(&display);
+        let current_name = Settings::default().and_then(|s| s.gtk_icon_theme_name());
+        let custom_name = theme_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|name| current_name.as_deref() != Some(*name));
+
+        let candidates = icon_lookup_candidates(app);
+        if let Some(name) = custom_name {
+            let custom = gtk4::IconTheme::new();
+            let paths = display_theme.search_path();
+            custom.set_search_path(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+            custom.set_theme_name(Some(name));
+            for candidate in &candidates {
+                if custom.has_icon(candidate) {
+                    let paintable = custom.lookup_icon(
+                        candidate,
+                        &[],
+                        icon_size,
+                        1,
+                        gtk4::TextDirection::None,
+                        gtk4::IconLookupFlags::empty(),
+                    );
+                    let img = Image::from_paintable(Some(&paintable));
+                    img.set_pixel_size(icon_size);
+                    return AppIconWidget::Image(img);
+                }
+            }
+        } else {
+            for candidate in &candidates {
+                if display_theme.has_icon(candidate) {
+                    let img = Image::from_icon_name(candidate);
+                    img.set_pixel_size(icon_size);
+                    return AppIconWidget::Image(img);
+                }
             }
         }
     }
@@ -2060,18 +2390,14 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     cr.close_path();
 }
 
-fn install_css(
-    config: &Config,
-    layout: &EffectiveLayout,
-    custom_css_path: Option<&Path>,
-) -> CssProvider {
+fn install_css(config: &Config, layout: &EffectiveLayout, scope_class: &str) -> CssProvider {
     let prefer_dark = Settings::default()
         .map(|s| s.is_gtk_application_prefer_dark_theme())
         .unwrap_or(true);
     let is_dark = style::resolve_is_dark(config, prefer_dark);
 
     let provider = CssProvider::new();
-    provider.load_from_string(&style::generate_css(config, is_dark, layout));
+    provider.load_from_string(&style::generate_css(config, is_dark, layout, scope_class));
 
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
@@ -2079,15 +2405,6 @@ fn install_css(
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        if let Some(css_path) = custom_css_path {
-            let user_provider = CssProvider::new();
-            user_provider.load_from_path(css_path);
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &user_provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
-            );
-        }
     }
 
     provider

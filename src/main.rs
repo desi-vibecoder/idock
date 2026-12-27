@@ -20,6 +20,8 @@ struct CliArgs {
     config_path: Option<PathBuf>,
     css_path: Option<PathBuf>,
     monitor: Option<String>,
+    all_monitors: bool,
+    multi_monitor_mode: Option<config::MultiMonitorMode>,
     icon_size: Option<i32>,
     max_width: Option<i32>,
     bg_color: Option<String>,
@@ -45,6 +47,7 @@ fn parse_args() -> Result<CliArgs, String> {
             "--print-default-config" => parsed.print_default_config = true,
             "--validate-config" => parsed.validate_config = true,
             "--list-monitors" => parsed.list_monitors = true,
+            "--all-monitors" => parsed.all_monitors = true,
             "--auto-hide" => parsed.auto_hide = Some(true),
             "--no-auto-hide" => parsed.auto_hide = Some(false),
             "--touch" => parsed.touch_mode = Some(true),
@@ -68,6 +71,21 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| format!("missing monitor name argument for {arg}"))?;
                 parsed.monitor = Some(value);
+            }
+            "--multi-monitor-mode" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing mode argument for {arg}"))?;
+                let mode = match value.to_ascii_lowercase().as_str() {
+                    "dependent" => config::MultiMonitorMode::Dependent,
+                    "independent" => config::MultiMonitorMode::Independent,
+                    other => {
+                        return Err(format!(
+                            "invalid --multi-monitor-mode '{other}': expected 'dependent' or 'independent'"
+                        ));
+                    }
+                };
+                parsed.multi_monitor_mode = Some(mode);
             }
             "--icon-size" => {
                 let value = args
@@ -119,24 +137,26 @@ USAGE:
     idock [OPTIONS]
 
 OPTIONS:
-    -c, --config <PATH>        Path to TOML configuration file
-        --css <PATH>           Path to an extra CSS stylesheet override
-    -m, --monitor <NAME>       Display connector or model substring (overrides config)
-        --list-monitors        List connected displays from niri IPC and exit
-        --icon-size <PX>       Icon size in logical pixels, 20..=128 (overrides config)
-        --icon-theme <NAME>    GTK icon theme (icon pack) name (overrides config)
-        --max-width <PX>       Max dock width in logical pixels, 160..=4096
-        --fit-to-screen        Auto-fit dock to target display width (overrides config)
-        --no-fit-to-screen     Disable automatic screen-width fitting
-        --bg-color <COLOR>     Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
-        --auto-hide            Enable auto-hide (overrides config)
-        --no-auto-hide         Disable auto-hide (overrides config)
-        --touch                Enable touch optimizations (overrides config)
-        --no-touch             Disable touch optimizations (overrides config)
-        --print-default-config Print the default config.toml to stdout
-        --validate-config      Validate the config file and exit
-    -V, --version              Print version information
-    -h, --help                 Print this help message",
+    -c, --config <PATH>            Path to TOML configuration file
+        --css <PATH>               Path to an extra CSS stylesheet override
+    -m, --monitor <NAME>           Display connector, comma list, or 'all' (overrides config)
+        --all-monitors             Show dock on every connected display
+        --multi-monitor-mode <M>   'dependent' (mirrored) or 'independent' (per-monitor configs)
+        --list-monitors            List connected displays from niri IPC and exit
+        --icon-size <PX>           Icon size in logical pixels, 20..=128 (overrides config)
+        --icon-theme <NAME>        GTK icon theme (icon pack) name (overrides config)
+        --max-width <PX>           Max dock width in logical pixels, 160..=4096
+        --fit-to-screen            Auto-fit dock to target display width (overrides config)
+        --no-fit-to-screen         Disable automatic screen-width fitting
+        --bg-color <COLOR>         Dock background color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
+        --auto-hide                Enable auto-hide (overrides config)
+        --no-auto-hide             Disable auto-hide (overrides config)
+        --touch                    Enable touch optimizations (overrides config)
+        --no-touch                 Disable touch optimizations (overrides config)
+        --print-default-config     Print the default config.toml to stdout
+        --validate-config          Validate the config file and exit
+    -V, --version                  Print version information
+    -h, --help                     Print this help message",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -210,8 +230,16 @@ fn main() -> ExitCode {
         };
 
     // Apply CLI overrides and re-validate before startup.
-    if let Some(monitor) = cli.monitor {
-        config.monitor = (!monitor.trim().is_empty()).then_some(monitor);
+    if cli.all_monitors {
+        config.monitor = Some("all".into());
+        config.monitors.clear();
+    } else if let Some(monitor) = cli.monitor {
+        let trimmed = monitor.trim();
+        config.monitor = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        config.monitors.clear();
+    }
+    if let Some(mode) = cli.multi_monitor_mode {
+        config.multi_monitor_mode = mode;
     }
     if let Some(icon_size) = cli.icon_size {
         config.icon_size = icon_size;
@@ -258,8 +286,9 @@ fn main() -> ExitCode {
         .build();
 
     let custom_css = cli.css_path.clone();
+    let config_path = resolved_path.clone();
     app.connect_activate(move |app| {
-        ui::build_ui(app, config.clone(), custom_css.clone());
+        ui::build_ui(app, config.clone(), custom_css.clone(), config_path.clone());
     });
 
     // Pass empty argv so GTK doesn't reject idock's own CLI flags.

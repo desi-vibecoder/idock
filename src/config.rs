@@ -171,8 +171,17 @@ pub struct Config {
     /// Reserve space so niri tiles windows above the dock instead of behind it.
     /// Automatically ignored while `auto_hide = true`.
     pub exclusive_zone: bool,
-    /// Optional output connector name (e.g. "eDP-1", "HDMI-A-1"). None lets the compositor pick.
+    /// Optional output connector name (e.g. "eDP-1", "HDMI-A-1", "all", or comma-separated list).
+    /// None lets the compositor pick a single default output (unless `monitors` is set).
     pub monitor: Option<String>,
+    /// Optional list of output connector names or model substrings (e.g. ["eDP-1", "HDMI-A-1"]).
+    /// Overrides `monitor` when non-empty.
+    pub monitors: Vec<String>,
+    /// Multi-monitor behavior: "dependent" (mirror base config on every target monitor,
+    /// with per-monitor auto-hide) or "independent" (apply per-monitor overrides/configs).
+    pub multi_monitor_mode: MultiMonitorMode,
+    /// Per-monitor overrides used when `multi_monitor_mode = "independent"`.
+    pub monitor_configs: Vec<MonitorConfig>,
     /// Automatically slide the dock down when idle and reveal on hover, tap, or swipe up.
     pub auto_hide: bool,
     /// Delay before hiding after pointer leaves or touch interaction finishes (0..=10000 ms).
@@ -246,6 +255,32 @@ pub enum LayerMode {
     #[default]
     Top,
     Overlay,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum MultiMonitorMode {
+    #[default]
+    Dependent,
+    Independent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MonitorConfig {
+    /// Connector name (e.g. "eDP-1", "HDMI-A-1") or model substring to match.
+    pub monitor: String,
+    /// Optional standalone TOML config file path (relative paths resolve against the main config directory).
+    pub config: Option<PathBuf>,
+    /// Inline config field overrides applied on top of `config` (or the main config).
+    #[serde(flatten)]
+    pub overrides: toml::Table,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MonitorSelection {
+    Default,
+    All,
+    List(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -354,6 +389,9 @@ impl Default for Config {
             layer: LayerMode::Top,
             exclusive_zone: false,
             monitor: None,
+            monitors: Vec::new(),
+            multi_monitor_mode: MultiMonitorMode::Dependent,
+            monitor_configs: Vec::new(),
             auto_hide: true,
             auto_hide_delay_ms: 650,
             auto_hide_trigger_height: 10,
@@ -612,6 +650,21 @@ impl Config {
                 ));
             }
         }
+        for (idx, item) in self.monitor_configs.iter().enumerate() {
+            if item.monitor.trim().is_empty() {
+                return Err(format!("monitor_configs[{idx}] must set monitor"));
+            }
+            if let Some(ref cfg_path) = item.config {
+                if cfg_path.as_os_str().is_empty() {
+                    return Err(format!(
+                        "monitor_configs[{idx}].config must not be an empty path"
+                    ));
+                }
+            } else {
+                // Validate inline overrides immediately against the base config.
+                self.merge_monitor_override(item, &item.monitor, None)?;
+            }
+        }
         for (idx, item) in self.pinned.iter().enumerate() {
             let has_id = !item.desktop_id.trim().is_empty();
             let has_exec = item
@@ -624,6 +677,188 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// Resolves which monitors should host a dock window.
+    pub fn target_monitor_specs(&self) -> MonitorSelection {
+        let non_empty: Vec<String> = self
+            .monitors
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !non_empty.is_empty() {
+            if non_empty
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("all") || s == "*")
+            {
+                return MonitorSelection::All;
+            }
+            return MonitorSelection::List(non_empty);
+        }
+
+        if let Some(raw) = self
+            .monitor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let parts: Vec<String> = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if parts
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("all") || s == "*")
+            {
+                return MonitorSelection::All;
+            }
+            if !parts.is_empty() {
+                return MonitorSelection::List(parts);
+            }
+        }
+
+        if self.multi_monitor_mode == MultiMonitorMode::Independent
+            && !self.monitor_configs.is_empty()
+        {
+            let specs: Vec<String> = self
+                .monitor_configs
+                .iter()
+                .map(|mc| mc.monitor.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !specs.is_empty() {
+                return MonitorSelection::List(specs);
+            }
+        }
+
+        MonitorSelection::Default
+    }
+
+    /// Resolves the effective `Config` for a given connected monitor.
+    /// In `dependent` mode, returns a clone of the base config pinned to that connector.
+    /// In `independent` mode, merges the first matching `[[monitor_configs]]` entry (optional
+    /// standalone file plus inline field overrides) on top of the base config.
+    pub fn resolve_for_monitor(
+        &self,
+        connector: Option<&str>,
+        model: Option<&str>,
+        description: Option<&str>,
+        base_config_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut resolved = if self.multi_monitor_mode == MultiMonitorMode::Independent {
+            let matched = self.find_monitor_config(connector, model, description);
+            if let Some(entry) = matched {
+                self.merge_monitor_override(
+                    entry,
+                    connector.unwrap_or(&entry.monitor),
+                    base_config_path,
+                )?
+            } else {
+                self.clone()
+            }
+        } else {
+            self.clone()
+        };
+
+        if let Some(conn) = connector.map(str::trim).filter(|s| !s.is_empty()) {
+            resolved.monitor = Some(conn.to_string());
+        }
+        resolved.monitors.clear();
+        resolved.monitor_configs.clear();
+        Ok(resolved)
+    }
+
+    fn find_monitor_config(
+        &self,
+        connector: Option<&str>,
+        model: Option<&str>,
+        description: Option<&str>,
+    ) -> Option<&MonitorConfig> {
+        if let Some(conn) = connector.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(exact) = self
+                .monitor_configs
+                .iter()
+                .find(|entry| entry.monitor.trim().eq_ignore_ascii_case(conn))
+            {
+                return Some(exact);
+            }
+        }
+        self.monitor_configs.iter().find(|entry| {
+            let needle = entry.monitor.trim().to_ascii_lowercase();
+            if needle.is_empty() {
+                return false;
+            }
+            if needle == "all" || needle == "*" {
+                return true;
+            }
+            let model_hit = model
+                .map(|m| m.to_ascii_lowercase().contains(&needle))
+                .unwrap_or(false);
+            let desc_hit = description
+                .map(|d| d.to_ascii_lowercase().contains(&needle))
+                .unwrap_or(false);
+            model_hit || desc_hit
+        })
+    }
+
+    fn merge_monitor_override(
+        &self,
+        entry: &MonitorConfig,
+        connector: &str,
+        base_config_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut base_table = if let Some(ref rel_or_abs) = entry.config {
+            let full_path = if rel_or_abs.is_absolute() {
+                rel_or_abs.clone()
+            } else if let Some(parent) = base_config_path.and_then(Path::parent) {
+                parent.join(rel_or_abs)
+            } else {
+                rel_or_abs.clone()
+            };
+            let content = fs::read_to_string(&full_path).map_err(|e| {
+                format!(
+                    "failed to read monitor config {} for '{connector}': {e}",
+                    full_path.display()
+                )
+            })?;
+            toml::from_str::<toml::Table>(&content).map_err(|e| {
+                format!(
+                    "failed to parse monitor config {} for '{connector}': {e}",
+                    full_path.display()
+                )
+            })?
+        } else {
+            let val = toml::Value::try_from(self)
+                .map_err(|e| format!("failed to serialize base config for '{connector}': {e}"))?;
+            val.as_table().cloned().unwrap_or_default()
+        };
+
+        base_table.remove("monitors");
+        base_table.remove("multi_monitor_mode");
+        base_table.remove("monitor_configs");
+
+        for (key, value) in &entry.overrides {
+            if matches!(
+                key.as_str(),
+                "monitor" | "config" | "monitors" | "multi_monitor_mode" | "monitor_configs"
+            ) {
+                continue;
+            }
+            base_table.insert(key.clone(), value.clone());
+        }
+        base_table.insert(
+            "monitor".to_string(),
+            toml::Value::String(connector.to_string()),
+        );
+
+        let merged: Self = toml::Value::Table(base_table)
+            .try_into()
+            .map_err(|e| format!("invalid monitor override for '{connector}': {e}"))?;
+        merged.validate()?;
+        Ok(merged)
     }
 
     pub fn default_config_toml() -> &'static str {
@@ -647,7 +882,18 @@ theme = "auto"            # "auto" | "dark" | "light"
 layer = "top"             # "top" | "overlay"
 exclusive_zone = false    # true reserves space when auto_hide = false
 animation_duration_ms = 140
-# monitor = "eDP-1"       # run `idock --list-monitors` to find connector names
+# monitor = "eDP-1"       # connector name, comma list ("eDP-1,HDMI-A-1"), or "all"
+# monitors = ["eDP-1", "HDMI-A-1"] # explicit list (overrides `monitor` when non-empty)
+multi_monitor_mode = "dependent"   # "dependent" (mirrored) | "independent" (per-monitor configs)
+# [[monitor_configs]]
+# monitor = "HDMI-A-1"
+# config = "external.toml" # optional standalone config file (relative to this config dir)
+# icon_size = 56           # inline overrides apply on top of `config` or main config
+# bg_color = "#11111b"
+# [[monitor_configs.pinned]]
+# desktop_id = "firefox"
+# name = "Firefox"
+# icon = "firefox"
 
 # Auto-hide (hover bottom edge, tap handle, or swipe up to reveal; swipe down to hide)
 auto_hide = true
@@ -826,5 +1072,85 @@ quit_skip_confirmation = true
     fn rejects_empty_pinned_entry() {
         let err = Config::from_toml_str("[[pinned]]\nname = \"Broken\"\n").unwrap_err();
         assert!(err.contains("pinned[0]"));
+    }
+
+    #[test]
+    fn resolves_target_monitors_and_independent_overrides() {
+        let cfg = Config::default();
+        assert_eq!(cfg.target_monitor_specs(), MonitorSelection::Default);
+
+        let all_cfg = Config::from_toml_str("monitor = \"all\"").unwrap();
+        assert_eq!(all_cfg.target_monitor_specs(), MonitorSelection::All);
+
+        let csv_cfg = Config::from_toml_str("monitor = \"eDP-1, HDMI-A-1\"").unwrap();
+        assert_eq!(
+            csv_cfg.target_monitor_specs(),
+            MonitorSelection::List(vec!["eDP-1".into(), "HDMI-A-1".into()])
+        );
+
+        let indep_toml = r##"
+icon_size = 44
+bg_color = "#1e1e2e"
+multi_monitor_mode = "independent"
+
+[[monitor_configs]]
+monitor = "HDMI-A-1"
+icon_size = 60
+bg_color = "#f5f5fa"
+touch_mode = false
+
+[[monitor_configs.pinned]]
+desktop_id = "code"
+name = "Code"
+icon = "visual-studio-code"
+"##;
+        let indep = Config::from_toml_str(indep_toml).unwrap();
+        assert_eq!(
+            indep.target_monitor_specs(),
+            MonitorSelection::List(vec!["HDMI-A-1".into()])
+        );
+
+        let hdmi = indep
+            .resolve_for_monitor(Some("HDMI-A-1"), None, None, None)
+            .unwrap();
+        assert_eq!(hdmi.monitor.as_deref(), Some("HDMI-A-1"));
+        assert_eq!(hdmi.icon_size, 60);
+        assert_eq!(hdmi.bg_color.as_deref(), Some("#f5f5fa"));
+        assert!(!hdmi.touch_mode);
+        assert_eq!(hdmi.pinned.len(), 1);
+        assert_eq!(hdmi.pinned[0].desktop_id, "code");
+
+        let fallback = indep
+            .resolve_for_monitor(Some("eDP-1"), None, None, None)
+            .unwrap();
+        assert_eq!(fallback.icon_size, 44);
+        assert_eq!(fallback.bg_color.as_deref(), Some("#1e1e2e"));
+        assert!(fallback.touch_mode);
+        assert_eq!(fallback.pinned.len(), 4);
+
+        let mut dep = indep.clone();
+        dep.multi_monitor_mode = MultiMonitorMode::Dependent;
+        let dep_hdmi = dep
+            .resolve_for_monitor(Some("HDMI-A-1"), None, None, None)
+            .unwrap();
+        assert_eq!(dep_hdmi.icon_size, 44);
+        assert_eq!(dep_hdmi.pinned.len(), 4);
+    }
+
+    #[test]
+    fn rejects_invalid_monitor_override() {
+        let bad = r##"
+multi_monitor_mode = "independent"
+[[monitor_configs]]
+monitor = "HDMI-A-1"
+icon_size = 999
+"##;
+        assert!(Config::from_toml_str(bad).is_err());
+
+        let empty_mon = r##"
+[[monitor_configs]]
+monitor = "  "
+"##;
+        assert!(Config::from_toml_str(empty_mon).is_err());
     }
 }

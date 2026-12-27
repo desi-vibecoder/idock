@@ -3,27 +3,39 @@ use crate::config::Config;
 use crate::desktop::{self, ResolvedApp};
 use crate::ui;
 use gtk4::gdk;
+use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    pango, Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
-    FlowBox, GestureClick, Label, Orientation, PolicyType, PropagationPhase, ScrolledWindow,
-    SearchEntry, SelectionMode,
+    pango, Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerFocus,
+    EventControllerKey, FlowBox, GestureClick, InputPurpose, Label, Orientation, PolicyType,
+    PropagationPhase, ScrolledWindow, SearchEntry, SelectionMode,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Default)]
 pub struct AppDrawer {
-    window: Rc<RefCell<Option<gtk4::glib::WeakRef<ApplicationWindow>>>>,
+    window: Rc<RefCell<Option<glib::WeakRef<ApplicationWindow>>>>,
 }
 
 impl AppDrawer {
+    pub fn close(&self) {
+        let existing = self.window.borrow_mut().take();
+        if let Some(existing) = existing.and_then(|w| w.upgrade()) {
+            existing.close();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn toggle<FOpen, FClose>(
         &self,
         app: &Application,
         config: &Config,
+        target_monitor: Option<&gdk::Monitor>,
         available_width: Option<i32>,
+        scope_class: &str,
         on_open: FOpen,
         on_close: FClose,
     ) where
@@ -47,14 +59,17 @@ impl AppDrawer {
             .decorated(false)
             .build();
         win.add_css_class("idock-drawer-window");
+        win.add_css_class(scope_class);
 
         let is_wayland = gdk::Display::default()
             .map(|d| d.backend().is_wayland())
             .unwrap_or(false);
-        if is_wayland && gtk4_layer_shell::is_supported() {
+        let layer_shell_active = is_wayland && gtk4_layer_shell::is_supported();
+        if layer_shell_active {
             win.init_layer_shell();
             win.set_namespace(Some("idock-drawer"));
-            win.set_layer(Layer::Overlay);
+            // Use Layer::Top (with exclusive_zone -1) so Squeekboard (also Top) isn't hidden beneath Overlay.
+            win.set_layer(Layer::Top);
             win.set_anchor(Edge::Top, true);
             win.set_anchor(Edge::Bottom, true);
             win.set_anchor(Edge::Left, true);
@@ -62,7 +77,11 @@ impl AppDrawer {
             // Cover the entire display including top bar / struts.
             win.set_exclusive_zone(-1);
             win.set_keyboard_mode(KeyboardMode::OnDemand);
-            ui::apply_configured_monitor(&win, config.monitor.as_deref(), false);
+            if let Some(mon) = target_monitor {
+                win.set_monitor(Some(mon));
+            } else {
+                ui::apply_configured_monitor(&win, config.monitor.as_deref(), false);
+            }
         } else {
             win.fullscreen();
         }
@@ -80,14 +99,19 @@ impl AppDrawer {
         let search = SearchEntry::new();
         search.add_css_class("idock-drawer-search");
         search.set_placeholder_text(Some("Search apps"));
+        search.set_input_purpose(InputPurpose::FreeForm);
+        search.set_can_focus(true);
         search.set_hexpand(true);
         header.append(&search);
 
         let close_btn = Button::new();
         close_btn.add_css_class("idock-drawer-close-btn");
+        close_btn.set_focusable(!config.touch_mode);
         close_btn.set_child(Some(&ui::create_vector_icon(18, ui::draw_close_icon)));
-        if config.show_tooltips {
+        if config.show_tooltips && !config.touch_mode {
             close_btn.set_tooltip_text(Some("Close App Drawer"));
+        } else {
+            close_btn.set_has_tooltip(false);
         }
         let win_close = win.downgrade();
         close_btn.connect_clicked(move |_| {
@@ -111,9 +135,17 @@ impl AppDrawer {
         flow.set_hexpand(true);
 
         let terminal_pref = config.terminal.clone();
+        let icon_theme_override = config.icon_theme.clone();
         let mut tiles: Vec<(gtk4::FlowBoxChild, ResolvedApp)> = Vec::with_capacity(apps.len());
         for resolved in apps {
-            let tile = build_app_tile(&resolved, tile_icon_size, terminal_pref.clone(), &win);
+            let tile = build_app_tile(
+                &resolved,
+                tile_icon_size,
+                config.touch_mode,
+                icon_theme_override.as_deref(),
+                terminal_pref.clone(),
+                &win,
+            );
             let child = gtk4::FlowBoxChild::new();
             child.set_focusable(false);
             child.set_child(Some(&tile));
@@ -145,6 +177,60 @@ impl AppDrawer {
             .build();
         scroll.add_css_class("idock-drawer-scroll");
         content.append(&scroll);
+
+        // Request exclusive keyboard focus and Squeekboard visibility when the user taps or focuses search.
+        let osk_requested = Rc::new(Cell::new(false));
+        let drawer_ready = Rc::new(Cell::new(false));
+        let touch_mode = config.touch_mode;
+        let show_osk_for_search = {
+            let win_osk = win.downgrade();
+            let osk_flag = Rc::clone(&osk_requested);
+            let ready_flag = Rc::clone(&drawer_ready);
+            move || {
+                if !ready_flag.get() {
+                    return;
+                }
+                if layer_shell_active {
+                    if let Some(w) = win_osk.upgrade() {
+                        w.set_keyboard_mode(KeyboardMode::Exclusive);
+                    }
+                }
+                if touch_mode && !osk_flag.replace(true) {
+                    set_squeekboard_visible(true);
+                }
+            }
+        };
+
+        let search_tap = GestureClick::new();
+        search_tap.set_propagation_phase(PropagationPhase::Capture);
+        let show_on_tap = show_osk_for_search.clone();
+        let search_tap_ref = search.downgrade();
+        search_tap.connect_pressed(move |_, _, _, _| {
+            show_on_tap();
+            if let Some(s) = search_tap_ref.upgrade() {
+                let _ = s.grab_focus();
+            }
+        });
+        search.add_controller(search_tap);
+
+        let search_focus = EventControllerFocus::new();
+        let show_on_focus = show_osk_for_search;
+        search_focus.connect_enter(move |_| {
+            show_on_focus();
+        });
+        let win_unfocus = win.downgrade();
+        let osk_unfocus = Rc::clone(&osk_requested);
+        search_focus.connect_leave(move |_| {
+            if layer_shell_active {
+                if let Some(w) = win_unfocus.upgrade() {
+                    w.set_keyboard_mode(KeyboardMode::OnDemand);
+                }
+            }
+            if osk_unfocus.replace(false) {
+                set_squeekboard_visible(false);
+            }
+        });
+        search.add_controller(search_focus);
 
         // Live search filter + Enter launches first visible match.
         let tiles_rc = Rc::new(tiles);
@@ -195,9 +281,9 @@ impl AppDrawer {
                 if let Some(w) = win_esc.upgrade() {
                     w.close();
                 }
-                return gtk4::glib::Propagation::Stop;
+                return glib::Propagation::Stop;
             }
-            gtk4::glib::Propagation::Proceed
+            glib::Propagation::Proceed
         });
         win.add_controller(keys);
 
@@ -221,7 +307,11 @@ impl AppDrawer {
         win.set_child(Some(&content));
 
         let slot = Rc::clone(&self.window);
+        let osk_destroy = Rc::clone(&osk_requested);
         win.connect_destroy(move |_| {
+            if osk_destroy.replace(false) {
+                set_squeekboard_visible(false);
+            }
             if let Ok(mut guard) = slot.try_borrow_mut() {
                 guard.take();
             }
@@ -231,12 +321,42 @@ impl AppDrawer {
         *self.window.borrow_mut() = Some(win.downgrade());
         on_open();
         win.present();
+        // Avoid auto-popping the OSK on open; tapping the search bar focuses it and summons Squeekboard.
+        if config.touch_mode {
+            gtk4::prelude::GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
+        }
+        drawer_ready.set(true);
     }
+}
+
+/// Best-effort async D-Bus toggle for Squeekboard (`sm.puri.OSK0.SetVisible`).
+/// Silently ignored when no session bus or Squeekboard service is running.
+fn set_squeekboard_visible(visible: bool) {
+    gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |res| {
+        let Ok(conn) = res else {
+            return;
+        };
+        let params = (visible,).to_variant();
+        conn.call(
+            Some("sm.puri.OSK0"),
+            "/sm/puri/OSK0",
+            "sm.puri.OSK0",
+            "SetVisible",
+            Some(&params),
+            None,
+            gio::DBusCallFlags::NONE,
+            500,
+            gio::Cancellable::NONE,
+            |_| {},
+        );
+    });
 }
 
 fn build_app_tile(
     app: &ResolvedApp,
     icon_size: i32,
+    touch_mode: bool,
+    icon_theme_override: Option<&str>,
     terminal_pref: Option<String>,
     drawer_window: &ApplicationWindow,
 ) -> Button {
@@ -244,7 +364,7 @@ fn build_app_tile(
     vbox.set_halign(Align::Center);
     vbox.set_valign(Align::Start);
 
-    let icon = ui::load_app_icon(app, icon_size);
+    let icon = ui::load_app_icon_for_theme(app, icon_size, icon_theme_override);
     let icon_widget = icon.widget();
     icon_widget.set_halign(Align::Center);
     vbox.append(icon_widget);
@@ -262,6 +382,8 @@ fn build_app_tile(
 
     let btn = Button::new();
     btn.add_css_class("idock-drawer-tile");
+    btn.set_focusable(!touch_mode);
+    btn.set_has_tooltip(false);
     btn.set_child(Some(&vbox));
 
     let cmd = app.command.clone();
