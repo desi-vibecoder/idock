@@ -8,6 +8,12 @@
   <img src="images/1.png" alt="idock floating dock above Squeekboard on-screen keyboard with fastfetch on Arch Linux ARM iPhone 7" width="320" />
 </p>
 
+>iphone 7 running [archlinuxarm](https://github.com/OrchardLinux/archlinuxarm) using [squeekboard](https://gitlab.gnome.org/World/Phosh/squeekboard) and [eww](https://github.com/elkowar/eww.git)
+```
+https://orchardlinux.org/
+```
+You can find config for above setup [here](examples/config-iphone-7.toml)
+
 ## Features
 
 - **iPadOS frosted-glass floating pill** — rounded translucent dock anchored bottom-center with soft shadow, top specular edge, and automatic dark/light theme support.
