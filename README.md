@@ -2,13 +2,11 @@
 
 **idock** is a lightweight, **iPadOS-style floating dock and full-display app drawer** for the **niri Wayland compositor** on **Arch Linux (`x86_64`)** and **Arch Linux ARM (`aarch64`)**, built in **Rust** with **GTK4** and **gtk4-layer-shell**. It supports touchscreens (including **Squeekboard** on-screen keyboard), smart auto-hide, multi-monitor setups (`dependent` and `independent` modes), custom icon packs, and configurable tap/hold button actions.
 
-```
-╭─────────────────────────────────────────────────────────────────╮
-│  [Firefox]  [Files]  [Terminal]  [Code]   │   ⠿     ‹     ×     │
-│      ▬         •                                                │
-╰─────────────────────────────────────────────────────────────────╯
-   Left: Pinned apps (running dot / pill)    Right: Drawer, Back & Close
-```
+<p align="center">
+  <img src="images/2.png" alt="idock floating dock with long-press context menu on niri Wayland (Arch Linux ARM iPhone 7)" width="320" />
+  &nbsp;&nbsp;
+  <img src="images/1.png" alt="idock floating dock above Squeekboard on-screen keyboard with fastfetch on Arch Linux ARM iPhone 7" width="320" />
+</p>
 
 ## Features
 
