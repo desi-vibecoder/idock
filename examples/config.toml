@@ -1,0 +1,189 @@
+# idock PC / desktop configuration (~/.config/idock/config.toml)
+# iPadOS-style floating dock for niri (Wayland) on Arch Linux / Arch Linux ARM
+#
+# Install on a PC with:
+#   install -Dm644 examples/config.toml ~/.config/idock/config.toml
+# Validate changes with:
+#   idock --validate-config
+#
+# Note: CLI flags (--monitor, --all-monitors, --multi-monitor-mode, --icon-size,
+# --icon-theme, --max-width, --fit-to-screen/--no-fit-to-screen, --bg-color,
+# --auto-hide/--no-auto-hide, --touch/--no-touch, --css) override values here.
+
+# ---------------------------------------------------------------------------
+# 1. Layout & sizing
+# ---------------------------------------------------------------------------
+icon_size = 52            # Icon width/height in logical pixels (20..=128)
+padding_x = 16            # Inner left/right padding inside the dock pill (0..=64)
+padding_y = 10            # Inner top/bottom padding inside the dock pill (0..=64)
+item_spacing = 10         # Spacing between dock icons/items in pixels (0..=48)
+outer_padding_x = 24      # Gap between left/right screen edges and pill (0..=64)
+margin_bottom = 14        # Gap between bottom screen edge and pill (0..=256)
+fit_to_screen = true      # Auto-scale & horizontally scroll on narrower screens
+# max_width = 1280        # Optional explicit max dock width in px (160..=4096)
+corner_radius = 24        # Pill border radius in logical pixels (0..=64)
+
+# ---------------------------------------------------------------------------
+# 2. Appearance, theme & icon pack
+# ---------------------------------------------------------------------------
+# Custom glass tint color (#RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)).
+# When omitted, idock uses its built-in frosted dark/light glass palette.
+# bg_color = "#1e1e2e"
+opacity = 0.78            # Glass opacity (0.1..=1.0); used if bg_color lacks alpha
+theme = "auto"            # "auto" | "dark" | "light" (auto adapts to bg_color/system)
+
+# GTK icon theme (icon pack) override, e.g. "Papirus-Dark", "Tela", "Dracula".
+# When unset, auto-detects from gtk-4.0/settings.ini -> gtk-3.0/settings.ini ->
+# KDE kdeglobals -> gsettings, and prefers icon packs over raw .desktop paths.
+# icon_theme = "Papirus-Dark"
+
+animation_duration_ms = 140 # Hover, active, and reveal speed in ms (0..=1000)
+
+# ---------------------------------------------------------------------------
+# 3. Wayland layer-shell & multi-monitor setup
+# ---------------------------------------------------------------------------
+layer = "top"             # "top" | "overlay" (App Drawer uses "top" for OSK compat)
+exclusive_zone = false    # true reserves space for the dock when auto_hide = false
+
+# Run `idock --list-monitors` inside niri to list connector names (e.g. DP-1, HDMI-A-1).
+# Leave both `monitor` and `monitors` unset to let niri place one dock automatically.
+# monitor = "DP-1"                  # Single name, comma list ("DP-1,HDMI-A-1"), or "all"
+# monitors = ["DP-1", "HDMI-A-1"]   # Explicit list (overrides `monitor` when non-empty)
+
+# Multi-monitor behavior inside a single idock process (shared niri IPC stream):
+# - "dependent"   : mirror this config on every target monitor (per-monitor auto-hide)
+# - "independent" : apply matching [[monitor_configs]] overrides/files per monitor
+multi_monitor_mode = "dependent"
+
+# Example per-monitor overrides used when multi_monitor_mode = "independent".
+# If neither `monitor` nor `monitors` is set in independent mode, idock targets
+# the monitors listed in [[monitor_configs]] automatically.
+#
+# [[monitor_configs]]
+# monitor = "HDMI-A-1"              # Exact connector name or model substring
+# config = "secondary.toml"         # Optional standalone file (relative to this config dir)
+# icon_size = 44                    # Inline keys override `config` (or the main config)
+# bg_color = "#11111b"
+# icon_theme = "Papirus-Dark"
+# auto_hide = false
+# touch_mode = false
+#
+# [[monitor_configs.pinned]]
+# desktop_id = "firefox"
+# name = "Firefox"
+# icon = "firefox"
+# app_id = "firefox"
+
+# ---------------------------------------------------------------------------
+# 4. Auto-hide
+# ---------------------------------------------------------------------------
+# Moves the dock off-screen when idle and reveals it on bottom-edge hover.
+# When auto_hide = true, `exclusive_zone` is ignored so tiled windows keep full height.
+auto_hide = true
+auto_hide_delay_ms = 500          # Hide delay after pointer leaves (0..=10000 ms)
+auto_hide_trigger_height = 8      # Bottom-edge reveal strip height in px (4..=48)
+auto_hide_trigger_width = 280     # Bottom-edge reveal strip width in px (64..=800)
+auto_hide_show_handle = true      # Show subtle home-indicator bar while hidden
+auto_hide_keep_visible_when_empty = true # Stay visible when no windows are open
+
+# ---------------------------------------------------------------------------
+# 5. Desktop pointer / touch mode
+# ---------------------------------------------------------------------------
+# false = PC/mouse mode: enables hover/active/focus highlights, lift/scale
+# animations, focused-app pill background, and hover tooltips.
+# true  = Touch mode: enforces touch_min_target, disables tap/hover/focus
+# highlights and tooltips, enables swipe gestures and long-press app menus.
+touch_mode = false
+touch_min_target = 40     # Minimum tap target in px when touch_mode = true (28..=96)
+long_press_ms = 450       # Hold time in ms (200..=2000; Back/Close hold uses >= 650 ms)
+
+# ---------------------------------------------------------------------------
+# 6. Visibility & indicators
+# ---------------------------------------------------------------------------
+show_tooltips = true          # Hover tooltips (automatically off when touch_mode = true)
+show_running_dots = true      # Indicator dot/pill beneath running and focused apps
+show_unpinned_running = true  # Show open unpinned apps after pinned icons
+show_app_drawer = true        # Show 3x3 App Drawer button (full-display launcher)
+show_back_button = true       # Show circular Back (<) button
+show_close_button = true      # Show circular Close (x) button
+
+# ---------------------------------------------------------------------------
+# 7. Right-side button actions (tap & press-and-hold)
+# ---------------------------------------------------------------------------
+# Valid values for back_action, back_hold_action, close_action, close_hold_action:
+# - "none"           : disabled
+# - "focus-previous" : focus the previously focused window via niri IPC
+# - "alt-left"       : send Alt+Left via wtype/ydotool/dotool (browser/app back)
+# - "xf86-back"      : send XF86Back via wtype/ydotool/dotool
+# - "column-left"    : focus the column to the left in niri
+# - "close-window"   : close the currently focused window via niri IPC
+# - "suspend"        : run `systemctl suspend`
+# - "quit-niri"      : exit niri via Action::Quit IPC (see quit_skip_confirmation)
+# - "app-drawer"     : toggle the full-display App Drawer
+# - "command"        : run the matching `*_command` executable + args array
+back_action = "focus-previous"
+# back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
+back_hold_action = "none"
+# back_hold_command = ["swaylock"]
+back_fallback_to_previous_window = true # Fallback if wtype/ydotool/dotool is missing
+
+close_action = "close-window"
+# close_command = ["niri", "msg", "action", "close-window"]
+close_hold_action = "suspend"
+# close_hold_command = ["systemctl", "poweroff"]
+quit_skip_confirmation = false          # true skips niri's dialog for "quit-niri"
+
+# ---------------------------------------------------------------------------
+# 8. Terminal preference
+# ---------------------------------------------------------------------------
+# Preferred terminal for .desktop entries with `Terminal=true` (or pinned entries
+# with `terminal = true`). Auto-detects foot, alacritty, kitty, wezterm, ghostty,
+# gnome-terminal, or xterm when unset.
+# terminal = "alacritty"
+
+# ---------------------------------------------------------------------------
+# 9. Pinned applications (left side of the dock)
+# ---------------------------------------------------------------------------
+# Fields per [[pinned]] entry (must set `desktop_id` or `exec`):
+# - desktop_id    : .desktop ID without `.desktop` suffix
+# - name          : optional tooltip & context-menu label override
+# - icon          : optional icon theme name or absolute file path override
+# - exec          : optional custom command override
+# - app_id        : optional primary Wayland app_id (`niri msg windows`)
+# - match_app_ids : optional extra Wayland app_ids mapped to this icon
+# - terminal      : optional bool to force launching inside `terminal`
+
+[[pinned]]
+desktop_id = "firefox"
+name = "Firefox"
+icon = "firefox"
+app_id = "firefox"
+
+[[pinned]]
+desktop_id = "org.gnome.Nautilus"
+name = "Files"
+icon = "system-file-manager"
+app_id = "org.gnome.Nautilus"
+match_app_ids = ["nautilus"]
+
+[[pinned]]
+desktop_id = "foot"
+name = "Terminal"
+icon = "utilities-terminal"
+app_id = "foot"
+match_app_ids = ["Alacritty", "kitty", "wezterm", "org.wezfurlong.wezterm"]
+
+[[pinned]]
+desktop_id = "code"
+name = "Code"
+icon = "visual-studio-code"
+app_id = "code"
+match_app_ids = ["Code", "code-oss"]
+
+# Example TUI app pinned directly with `exec` and `terminal = true`:
+# [[pinned]]
+# desktop_id = "htop"
+# name = "System Monitor"
+# icon = "utilities-system-monitor"
+# exec = "htop"
+# terminal = true

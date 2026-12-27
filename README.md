@@ -83,7 +83,7 @@ systemctl --user enable --now idock.service
 
 ## Configuration
 
-On first launch, `idock` writes a default configuration file to `~/.config/idock/config.toml` (or `$XDG_CONFIG_HOME/idock/config.toml`). See [examples/config.toml](examples/config.toml) for all options.
+On first launch, `idock` writes a default configuration file to `~/.config/idock/config.toml` (or `$XDG_CONFIG_HOME/idock/config.toml`). See [examples/config.toml](examples/config.toml) for a fully commented PC/desktop configuration, or [examples/config-iphone-7.toml](examples/config-iphone-7.toml) for the iPhone 7 setup.
 
 ### Appearance, Display, Auto-Hide & Touch
 
