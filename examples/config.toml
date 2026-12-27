@@ -2,38 +2,23 @@
 # iPadOS-style floating dock for niri on Arch Linux / Arch Linux ARM
 
 # Layout & appearance
-icon_size = 48            # logical pixels (20..=128)
+icon_size = 35            # logical pixels (24..=128)
 padding_x = 14
 padding_y = 10
 item_spacing = 8
-outer_padding_x = 16      # side gap between screen edge and dock pill
 margin_bottom = 12
-fit_to_screen = true      # auto-scale & enable horizontal scroll on narrow screens
-# max_width = 375         # optional explicit width cap in logical pixels (160..=4096)
 corner_radius = 26
-# bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
+bg_color = "#1e1e2e"    # #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...)
 opacity = 0.72            # applied when bg_color is unset or has no alpha
-theme = "auto"            # "auto" | "dark" | "light"
-# icon_theme = "Papirus-Dark" # override GTK icon pack (auto-detected if unset)
+theme = "dark"            # "auto" | "dark" | "light"
 layer = "top"             # "top" | "overlay"
 exclusive_zone = false    # true reserves space when auto_hide = false
-animation_duration_ms = 140
-# monitor = "eDP-1"       # connector name, comma list ("eDP-1,HDMI-A-1"), or "all"
-# monitors = ["eDP-1", "HDMI-A-1"] # explicit list (overrides `monitor` when non-empty)
-multi_monitor_mode = "dependent"   # "dependent" (mirrored) | "independent" (per-monitor configs)
-# [[monitor_configs]]
-# monitor = "HDMI-A-1"
-# config = "external.toml" # optional standalone config file (relative to this config dir)
-# icon_size = 56           # inline overrides apply on top of `config` or main config
-# bg_color = "#11111b"
-# [[monitor_configs.pinned]]
-# desktop_id = "firefox"
-# name = "Firefox"
-# icon = "firefox"
+animation_duration_ms = 200
+monitor = "eDP-1"       # run `idock --list-monitors` to find connector names
 
 # Auto-hide (hover bottom edge, tap handle, or swipe up to reveal; swipe down to hide)
 auto_hide = true
-auto_hide_delay_ms = 650
+auto_hide_delay_ms = 300
 auto_hide_trigger_height = 10
 auto_hide_trigger_width = 220
 auto_hide_show_handle = true
@@ -41,67 +26,55 @@ auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility
 touch_mode = true         # larger tap targets, long-press menus, swipe gestures
-touch_min_target = 48     # minimum button size in logical pixels (28..=96)
+touch_min_target = 48     # minimum button size in logical pixels (36..=96)
 long_press_ms = 450       # hold duration to open app menu on touchscreen
 
 # Visibility options
 show_tooltips = true
 show_running_dots = true
 show_unpinned_running = false
-show_app_drawer = true
 show_back_button = true
 show_close_button = true
 
-# Right-side button actions (usable for back_action, back_hold_action, close_action, close_hold_action):
-# - "none"           : disabled
+# Right-side Back button behavior:
 # - "focus-previous" : switch to the previously focused window via niri IPC (no extra deps)
 # - "alt-left"       : send Alt+Left via wtype/ydotool/dotool for browser/app navigation
 # - "xf86-back"      : send XF86Back via wtype/ydotool/dotool
 # - "column-left"    : focus the column to the left in niri
-# - "close-window"   : close the focused window via niri IPC
-# - "suspend"        : run `systemctl suspend`
-# - "quit-niri"      : exit niri via Action::Quit IPC (see quit_skip_confirmation)
-# - "app-drawer"     : toggle the full-display App Drawer
-# - "command"        : run the matching `*_command` list below
+# - "command"        : run `back_command`
 back_action = "focus-previous"
-# back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
-back_hold_action = "none"
-# back_hold_command = ["swaylock"]
 back_fallback_to_previous_window = true
-
+# back_command = ["wtype", "-M", "alt", "-k", "Left", "-m", "alt"]
 close_action = "close-window"
 # close_command = ["niri", "msg", "action", "close-window"]
-close_hold_action = "suspend"
-# close_hold_command = ["systemctl", "poweroff"]
-quit_skip_confirmation = false # applies when an action is set to "quit-niri"
-
+#close_hold_action = "suspend"
 # Optional terminal emulator for Terminal=true desktop entries
 # terminal = "foot"
 
 # Pinned applications shown on the left side of the dock
 [[pinned]]
-desktop_id = "firefox"
-name = "Firefox"
-icon = "firefox"
-app_id = "firefox"
+desktop_id = "omaweb"
+name = "Browser"
+icon = "safari"
+app_id = "omaweb"
 
 [[pinned]]
-desktop_id = "org.gnome.Nautilus"
+desktop_id = "nautilus"
 name = "Files"
 icon = "system-file-manager"
 app_id = "org.gnome.Nautilus"
 match_app_ids = ["nautilus"]
 
 [[pinned]]
-desktop_id = "foot"
+desktop_id = "alacritty"
 name = "Terminal"
 icon = "utilities-terminal"
 app_id = "foot"
 match_app_ids = ["Alacritty", "kitty"]
 
 [[pinned]]
-desktop_id = "code"
-name = "Code"
-icon = "visual-studio-code"
-app_id = "code"
+desktop_id = "gedit"
+name = "Editor"
+icon = "gedit"
+app_id = "gedit"
 match_app_ids = ["Code", "code-oss"]
