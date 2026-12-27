@@ -9,9 +9,9 @@
 </p>
 
 >iphone 7 running [archlinuxarm](https://github.com/OrchardLinux/archlinuxarm) using [squeekboard](https://gitlab.gnome.org/World/Phosh/squeekboard) and [eww](https://github.com/elkowar/eww.git)
-```
-https://orchardlinux.org/
-```
+
+## [orchardlinux](https://orchardlinux.org/)
+
 You can find config for above setup [here](examples/config-iphone-7.toml)
 
 ## Features
