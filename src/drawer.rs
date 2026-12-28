@@ -29,7 +29,7 @@ impl AppDrawer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn toggle<FOpen, FClose>(
+    pub fn toggle<FOpen, FClose, FLaunch>(
         &self,
         app: &Application,
         config: &Config,
@@ -38,9 +38,11 @@ impl AppDrawer {
         scope_class: &str,
         on_open: FOpen,
         on_close: FClose,
+        on_launch: FLaunch,
     ) where
         FOpen: FnOnce(),
         FClose: Fn() + 'static,
+        FLaunch: Fn(&ResolvedApp) + 'static,
     {
         let existing = self.window.borrow_mut().take();
         if let Some(existing) = existing.and_then(|w| w.upgrade()) {
@@ -139,6 +141,7 @@ impl AppDrawer {
 
         let terminal_pref = config.terminal.clone();
         let icon_theme_override = config.icon_theme.clone();
+        let on_launch = Rc::new(on_launch);
         let mut tiles: Vec<(gtk4::FlowBoxChild, ResolvedApp)> = Vec::with_capacity(apps.len());
         for resolved in apps {
             let tile = build_app_tile(
@@ -147,6 +150,7 @@ impl AppDrawer {
                 config.touch_mode,
                 icon_theme_override.as_deref(),
                 terminal_pref.clone(),
+                Rc::clone(&on_launch),
                 &win,
             );
             let child = gtk4::FlowBoxChild::new();
@@ -266,9 +270,11 @@ impl AppDrawer {
         let tiles_enter = Rc::clone(&tiles_rc);
         let win_enter = win.downgrade();
         let term_enter = config.terminal.clone();
+        let on_launch_enter = Rc::clone(&on_launch);
         search.connect_activate(move |_| {
             if let Some((_, app)) = tiles_enter.iter().find(|(child, _)| child.is_visible()) {
                 actions::launch_app(&app.command, app.terminal, term_enter.as_deref());
+                on_launch_enter(app);
                 if let Some(w) = win_enter.upgrade() {
                     w.close();
                 }
@@ -355,14 +361,18 @@ fn set_squeekboard_visible(visible: bool) {
     });
 }
 
-fn build_app_tile(
+fn build_app_tile<FLaunch>(
     app: &ResolvedApp,
     icon_size: i32,
     touch_mode: bool,
     icon_theme_override: Option<&str>,
     terminal_pref: Option<String>,
+    on_launch: Rc<FLaunch>,
     drawer_window: &ApplicationWindow,
-) -> Button {
+) -> Button
+where
+    FLaunch: Fn(&ResolvedApp) + 'static,
+{
     let vbox = GtkBox::new(Orientation::Vertical, 2);
     vbox.set_halign(Align::Center);
     vbox.set_valign(Align::Start);
@@ -389,11 +399,15 @@ fn build_app_tile(
     btn.set_has_tooltip(false);
     btn.set_child(Some(&vbox));
 
-    let cmd = app.command.clone();
-    let is_term = app.terminal;
+    let app_launch = app.clone();
     let win_weak = drawer_window.downgrade();
     btn.connect_clicked(move |_| {
-        actions::launch_app(&cmd, is_term, terminal_pref.as_deref());
+        actions::launch_app(
+            &app_launch.command,
+            app_launch.terminal,
+            terminal_pref.as_deref(),
+        );
+        on_launch(&app_launch);
         if let Some(w) = win_weak.upgrade() {
             w.close();
         }

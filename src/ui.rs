@@ -65,6 +65,145 @@ struct DockState {
     tracker: WindowTracker,
     ipc_connected: bool,
     unpinned_signature: Vec<String>,
+    launching: LaunchBounceTracker,
+    pinned_buttons: Vec<(ResolvedApp, glib::WeakRef<Button>)>,
+}
+
+const LAUNCH_BOUNCE_TIMEOUT_MS: i64 = 12_000;
+const LAUNCH_BOUNCE_NO_IPC_MS: i64 = 3_000;
+
+#[derive(Debug, Default)]
+struct LaunchBounceTracker {
+    deadlines_ms: HashMap<String, i64>,
+}
+
+impl LaunchBounceTracker {
+    fn start(&mut self, key: String, now_ms: i64, ipc_connected: bool) -> u64 {
+        let ttl = if ipc_connected {
+            LAUNCH_BOUNCE_TIMEOUT_MS
+        } else {
+            LAUNCH_BOUNCE_NO_IPC_MS
+        };
+        self.deadlines_ms.insert(key, now_ms + ttl);
+        ttl as u64
+    }
+
+    fn is_bouncing(&self, key: &str, now_ms: i64) -> bool {
+        self.deadlines_ms
+            .get(key)
+            .map(|&deadline| now_ms < deadline)
+            .unwrap_or(false)
+    }
+
+    fn prune(&mut self, pinned: &[ResolvedApp], tracker: &WindowTracker, now_ms: i64) {
+        self.deadlines_ms.retain(|key, &mut deadline| {
+            if now_ms >= deadline {
+                return false;
+            }
+            let opened = pinned.iter().any(|app| {
+                app_launch_key(app) == *key
+                    && !tracker
+                        .windows_matching(|id| app.matches_app_id(id))
+                        .is_empty()
+            });
+            !opened
+        });
+    }
+}
+
+fn app_launch_key(app: &ResolvedApp) -> String {
+    if let Some(ref id) = app.desktop_id {
+        return id.to_ascii_lowercase();
+    }
+    if !app.key.trim().is_empty() {
+        return app.key.to_ascii_lowercase();
+    }
+    app.name.to_ascii_lowercase()
+}
+
+fn drawer_app_matches_pinned(drawer_app: &ResolvedApp, pinned: &ResolvedApp) -> bool {
+    if let (Some(a), Some(b)) = (&drawer_app.desktop_id, &pinned.desktop_id) {
+        if a.eq_ignore_ascii_case(b) {
+            return true;
+        }
+    }
+    if drawer_app
+        .match_app_ids
+        .iter()
+        .any(|aid| pinned.matches_app_id(aid))
+    {
+        return true;
+    }
+    if let Some(ref did) = drawer_app.desktop_id {
+        if pinned.matches_app_id(did) {
+            return true;
+        }
+    }
+    matches!(
+        (drawer_app.command.first(), pinned.command.first()),
+        (Some(a), Some(b)) if !a.is_empty() && a == b
+    )
+}
+
+fn start_launch_bounce(state: &Rc<RefCell<DockState>>, app: &ResolvedApp) {
+    let key = app_launch_key(app);
+    let now = now_ms();
+    let delay_ms = {
+        let mut st = state.borrow_mut();
+        let ipc_connected = st.ipc_connected;
+        let ttl = st.launching.start(key.clone(), now, ipc_connected);
+        for (pinned, btn_weak) in &st.pinned_buttons {
+            if app_launch_key(pinned) == key {
+                if let Some(btn) = btn_weak.upgrade() {
+                    btn.add_css_class("launching");
+                }
+            }
+        }
+        ttl
+    };
+    let state_weak = Rc::downgrade(state);
+    glib::timeout_add_local_once(Duration::from_millis(delay_ms + 25), move || {
+        if let Some(st) = state_weak.upgrade() {
+            sync_launch_classes(&st);
+        }
+    });
+}
+
+fn start_launch_bounce_if_pinned(state: &Rc<RefCell<DockState>>, drawer_app: &ResolvedApp) {
+    let target = {
+        let st = state.borrow();
+        st.pinned_apps
+            .iter()
+            .find(|pinned| {
+                drawer_app_matches_pinned(drawer_app, pinned)
+                    && st
+                        .tracker
+                        .windows_matching(|id| pinned.matches_app_id(id))
+                        .is_empty()
+            })
+            .cloned()
+    };
+    if let Some(pinned) = target {
+        start_launch_bounce(state, &pinned);
+    }
+}
+
+fn sync_launch_classes(state: &Rc<RefCell<DockState>>) {
+    let now = now_ms();
+    let mut st = state.borrow_mut();
+    let pinned_clone = st.pinned_apps.clone();
+    let tracker_clone = st.tracker.clone();
+    st.launching.prune(&pinned_clone, &tracker_clone, now);
+    for (pinned, btn_weak) in &st.pinned_buttons {
+        if let Some(btn) = btn_weak.upgrade() {
+            let key = app_launch_key(pinned);
+            if st.launching.is_bouncing(&key, now) {
+                btn.add_css_class("launching");
+            } else {
+                btn.remove_css_class("launching");
+            }
+        }
+    }
 }
 
 pub(crate) enum AppIconWidget {
@@ -937,10 +1076,13 @@ fn spawn_dock_instance(
         tracker,
         ipc_connected,
         unpinned_signature: Vec::new(),
+        launching: LaunchBounceTracker::default(),
+        pinned_buttons: Vec::new(),
     }));
 
     // Left (scrollable on narrow screens): pinned apps + optional unpinned running apps
     let apps_inner = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
+    apps_inner.add_css_class("idock-apps-inner");
     apps_inner.set_valign(Align::Center);
 
     let pinned_box = GtkBox::new(Orientation::Horizontal, initial_layout.item_spacing);
@@ -954,6 +1096,10 @@ fn spawn_dock_instance(
             &state,
             &auto_hide,
         );
+        state
+            .borrow_mut()
+            .pinned_buttons
+            .push((resolved.clone(), slot.button.downgrade()));
         pinned_box.append(&slot.container);
         pinned_slots.push(AppSlotWidgets {
             app: resolved.clone(),
@@ -1036,6 +1182,7 @@ fn spawn_dock_instance(
             };
             let hide_open = Rc::clone(&hide_ref);
             let hide_close = Rc::clone(&hide_ref);
+            let state_launch = Rc::clone(&state_ref);
             drawer_ref.toggle(
                 &app_handle,
                 &cfg,
@@ -1044,6 +1191,7 @@ fn spawn_dock_instance(
                 &scope,
                 move || hide_open.popover_opened(),
                 move || hide_close.popover_closed(),
+                move |launched| start_launch_bounce_if_pinned(&state_launch, launched),
             );
         });
         actions_box.append(&btn);
@@ -1396,6 +1544,7 @@ fn create_app_slot(
     container.set_valign(Align::End);
 
     let icon = load_app_icon_for_theme(resolved, icon_size, config.icon_theme.as_deref());
+    icon.widget().add_css_class("idock-app-icon");
     let button = Button::new();
     button.add_css_class("idock-app-btn");
     button.add_css_class("circular");
@@ -1428,7 +1577,7 @@ fn create_app_slot(
         if suppress_click.replace(false) {
             return;
         }
-        {
+        let launched = {
             let st = state_click.borrow();
             let matching: Vec<u64> = st
                 .tracker
@@ -1438,13 +1587,18 @@ fn create_app_slot(
                 .collect();
             if let Some(target_id) = st.tracker.next_window_to_focus(&matching) {
                 actions::focus_window(target_id);
+                false
             } else {
                 actions::launch_app(
                     &app_click.command,
                     app_click.terminal,
                     st.config.terminal.as_deref(),
                 );
+                true
             }
+        };
+        if launched {
+            start_launch_bounce(&state_click, &app_click);
         }
         hide_click.note_interaction_after_tap();
     });
@@ -1555,9 +1709,14 @@ fn show_app_popover(
     let launch_btn = make_menu_button(launch_label, false);
     let cmd = app.command.clone();
     let is_term = app.terminal;
+    let app_launch = app.clone();
+    let state_launch = Rc::clone(state);
     let popover_ref = popover.clone();
     launch_btn.connect_clicked(move |_| {
         actions::launch_app(&cmd, is_term, term_pref.as_deref());
+        if !is_running {
+            start_launch_bounce(&state_launch, &app_launch);
+        }
         popover_ref.popdown();
     });
     menu_box.append(&launch_btn);
@@ -1676,6 +1835,7 @@ fn refresh_ui(
     };
 
     auto_hide.set_window_presence(ipc_connected, has_windows);
+    sync_launch_classes(state);
 
     // Update pinned indicators
     for (slot, (running, focused, urgent, count)) in widgets
@@ -1866,6 +2026,7 @@ fn run_slot_action(
         };
         let hide_open = Rc::clone(auto_hide);
         let hide_close = Rc::clone(auto_hide);
+        let state_launch = Rc::clone(state);
         app_drawer.toggle(
             app,
             &cfg,
@@ -1874,6 +2035,7 @@ fn run_slot_action(
             &scope,
             move || hide_open.popover_opened(),
             move || hide_close.popover_closed(),
+            move |launched| start_launch_bounce_if_pinned(&state_launch, launched),
         );
     }
     action
@@ -2670,5 +2832,76 @@ Theme=Tela-circle-dark
             button_tooltip(ButtonAction::FocusPrevious, ButtonAction::None, true, None),
             "Back (Previous Window)"
         );
+    }
+
+    #[test]
+    fn tracks_launch_bounce_until_window_opens_or_timeout() {
+        let firefox = ResolvedApp {
+            key: "firefox".into(),
+            name: "Firefox".into(),
+            desktop_id: Some("firefox".into()),
+            icon: Some("firefox".into()),
+            command: vec!["firefox".into()],
+            match_app_ids: vec!["firefox".into(), "mozilla".into()],
+            terminal: false,
+            pinned: true,
+        };
+        let files = ResolvedApp {
+            key: "org.gnome.nautilus".into(),
+            name: "Files".into(),
+            desktop_id: Some("org.gnome.Nautilus".into()),
+            icon: Some("system-file-manager".into()),
+            command: vec!["nautilus".into()],
+            match_app_ids: vec!["org.gnome.nautilus".into(), "nautilus".into()],
+            terminal: false,
+            pinned: true,
+        };
+        let pinned = vec![firefox.clone(), files.clone()];
+
+        let mut bounce = LaunchBounceTracker::default();
+        assert_eq!(
+            bounce.start(app_launch_key(&firefox), 1_000, true),
+            LAUNCH_BOUNCE_TIMEOUT_MS as u64
+        );
+        assert_eq!(
+            bounce.start(app_launch_key(&files), 1_000, false),
+            LAUNCH_BOUNCE_NO_IPC_MS as u64
+        );
+        assert!(bounce.is_bouncing("firefox", 5_000));
+        assert!(bounce.is_bouncing("org.gnome.nautilus", 3_999));
+        assert!(!bounce.is_bouncing("org.gnome.nautilus", 4_000));
+
+        // Re-launching extends the deadline.
+        bounce.start(app_launch_key(&firefox), 6_000, true);
+        let mut tracker = WindowTracker::default();
+        bounce.prune(&pinned, &tracker, 14_000);
+        assert!(bounce.is_bouncing("firefox", 14_000));
+        assert!(!bounce.is_bouncing("org.gnome.nautilus", 14_000));
+
+        // Opening a matching window clears the bounce immediately.
+        tracker.apply(crate::niri::NiriEvent::WindowOpenedOrChanged(NiriWindow {
+            id: 42,
+            title: Some("Mozilla Firefox".into()),
+            app_id: Some("firefox".into()),
+            workspace_id: Some(1),
+            is_focused: true,
+            is_urgent: false,
+        }));
+        bounce.prune(&pinned, &tracker, 14_500);
+        assert!(!bounce.is_bouncing("firefox", 14_500));
+
+        // Matching a drawer entry to a pinned entry works by desktop_id, app_id, or executable.
+        let drawer_ff = ResolvedApp {
+            key: "firefox".into(),
+            name: "Firefox Web Browser".into(),
+            desktop_id: Some("firefox".into()),
+            icon: Some("firefox".into()),
+            command: vec!["/usr/bin/firefox".into()],
+            match_app_ids: vec![],
+            terminal: false,
+            pinned: false,
+        };
+        assert!(drawer_app_matches_pinned(&drawer_ff, &firefox));
+        assert!(!drawer_app_matches_pinned(&drawer_ff, &files));
     }
 }
