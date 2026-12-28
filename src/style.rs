@@ -286,28 +286,27 @@ pub fn generate_css(
 ) -> String {
     let opacity = config.opacity.clamp(0.1, 1.0);
     let custom_bg = config.parsed_bg_color().ok().flatten();
-    let (pill_top, pill_bottom) = if let Some(bg) = custom_bg {
+    let (pill_base_bg, pill_sheen) = if let Some(bg) = custom_bg {
         let base_alpha = bg.a.unwrap_or(opacity).clamp(0.05, 1.0);
-        let top_alpha = (base_alpha + 0.06).min(0.99);
-        let bottom_alpha = (base_alpha - 0.04).max(0.05);
+        let sheen = if is_dark {
+            "linear-gradient(135deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(255, 255, 255, 0.04) 72%, rgba(255, 255, 255, 0.13) 100%)"
+        } else {
+            "linear-gradient(135deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.22) 48%, rgba(255, 255, 255, 0.14) 74%, rgba(255, 255, 255, 0.36) 100%)"
+        };
+        (bg.to_css_rgba_shifted(0.0, base_alpha), sheen)
+    } else if is_dark {
+        // Replicate eww.scss Liquid Glass ($bg: #1F1E25 tint + 135deg refractive sheen).
+        let backing = (opacity * 0.48).clamp(0.16, 0.62);
         (
-            bg.to_css_rgba_shifted(0.10, top_alpha),
-            bg.to_css_rgba_shifted(-0.08, bottom_alpha),
+            format!("rgba(31, 30, 37, {backing:.2})"),
+            "linear-gradient(135deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(255, 255, 255, 0.04) 72%, rgba(255, 255, 255, 0.13) 100%)",
         )
     } else {
-        let top_opacity = (opacity + 0.08).min(0.98);
-        let bottom_opacity = (opacity - 0.04).max(0.08);
-        if is_dark {
-            (
-                format!("rgba(44, 44, 52, {top_opacity:.2})"),
-                format!("rgba(24, 24, 30, {bottom_opacity:.2})"),
-            )
-        } else {
-            (
-                format!("rgba(252, 252, 255, {top_opacity:.2})"),
-                format!("rgba(232, 234, 242, {bottom_opacity:.2})"),
-            )
-        }
+        let backing = (opacity * 0.58).clamp(0.20, 0.80);
+        (
+            format!("rgba(244, 246, 255, {backing:.2})"),
+            "linear-gradient(135deg, rgba(255, 255, 255, 0.64) 0%, rgba(255, 255, 255, 0.28) 48%, rgba(255, 255, 255, 0.18) 74%, rgba(255, 255, 255, 0.44) 100%)",
+        )
     };
 
     let dur = config.animation_duration_ms;
@@ -330,54 +329,78 @@ pub fn generate_css(
 
     let palette = if is_dark {
         Palette {
-            pill_border: "rgba(255, 255, 255, 0.16)",
-            pill_inset: "rgba(255, 255, 255, 0.14)",
-            pill_shadow: "rgba(0, 0, 0, 0.44)",
+            glass_gradient: "linear-gradient(135deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(255, 255, 255, 0.04) 72%, rgba(255, 255, 255, 0.13) 100%)",
+            orb_gradient: "linear-gradient(145deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.05) 100%)",
+            cc_glass_gradient: "linear-gradient(180deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0.08) 100%)",
+            pill_border_top: "rgba(255, 255, 255, 0.50)",
+            pill_border_left: "rgba(255, 255, 255, 0.34)",
+            pill_border_right: "rgba(255, 255, 255, 0.16)",
+            pill_border_bottom: "rgba(255, 255, 255, 0.26)",
+            orb_border_top: "rgba(255, 255, 255, 0.42)",
+            orb_border_left: "rgba(255, 255, 255, 0.28)",
+            orb_border_right: "rgba(255, 255, 255, 0.12)",
+            orb_border_bottom: "rgba(255, 255, 255, 0.20)",
+            glass_shadow: "inset 0 1px 0 rgba(255, 255, 255, 0.48), 0 4px 12px rgba(0, 0, 0, 0.22)",
+            orb_shadow: "inset 0 1px 1px rgba(255, 255, 255, 0.42), inset 0 -1px 1px rgba(0, 0, 0, 0.10)",
+            cc_glass_shadow: "inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.30)",
+            pearl_gradient: "linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(232, 239, 252, 0.86) 100%)",
+            pearl_shadow: "inset 0 1px 2px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.18)",
             divider: "rgba(255, 255, 255, 0.18)",
             item_hover: "rgba(255, 255, 255, 0.16)",
             dot_running: "rgba(255, 255, 255, 0.62)",
             dot_focused: "rgba(255, 255, 255, 0.96)",
-            dot_urgent: "#ff9f0a",
-            action_bg: "rgba(255, 255, 255, 0.12)",
-            action_border: "rgba(255, 255, 255, 0.16)",
-            action_fg: "rgba(255, 255, 255, 0.92)",
-            destructive_hover_bg: "rgba(255, 69, 58, 0.88)",
+            dot_urgent: "#ff6961",
+            action_fg: "rgba(255, 255, 255, 0.94)",
+            action_shadow: "0 1px 3px rgba(0, 0, 0, 0.38)",
+            destructive_gradient: "linear-gradient(145deg, rgba(255, 82, 72, 0.92) 0%, rgba(218, 48, 42, 0.85) 100%)",
+            destructive_border: "rgba(255, 170, 160, 0.65)",
             close_hover_fg: "#ffffff",
-            disabled_fg: "rgba(255, 255, 255, 0.30)",
-            popover_bg: "rgba(32, 32, 38, 0.96)",
-            popover_border: "rgba(255, 255, 255, 0.15)",
-            popover_fg: "#f5f5f7",
-            handle_bg: "rgba(255, 255, 255, 0.52)",
-            handle_border: "rgba(0, 0, 0, 0.26)",
+            disabled_fg: "rgba(205, 214, 244, 0.62)",
+            popover_bg: "rgba(31, 30, 37, 0.78)",
+            popover_fg: "#cdd6f4",
+            drawer_bg: "rgba(12, 14, 22, 0.56)",
+            drawer_gradient: "linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(10, 12, 20, 0.04) 45%, rgba(8, 10, 18, 0.18) 100%)",
+            card_bg: "rgba(31, 30, 37, 0.24)",
+            handle_bg: "rgba(255, 255, 255, 0.80)",
+            handle_border: "rgba(255, 255, 255, 0.50)",
         }
     } else {
         Palette {
-            pill_border: "rgba(255, 255, 255, 0.72)",
-            pill_inset: "rgba(255, 255, 255, 0.85)",
-            pill_shadow: "rgba(0, 0, 0, 0.20)",
-            divider: "rgba(18, 22, 32, 0.16)",
-            item_hover: "rgba(18, 22, 32, 0.10)",
+            glass_gradient: "linear-gradient(135deg, rgba(255, 255, 255, 0.64) 0%, rgba(255, 255, 255, 0.28) 48%, rgba(255, 255, 255, 0.18) 74%, rgba(255, 255, 255, 0.44) 100%)",
+            orb_gradient: "linear-gradient(145deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.34) 100%)",
+            cc_glass_gradient: "linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(235, 240, 252, 0.48) 100%)",
+            pill_border_top: "rgba(255, 255, 255, 0.90)",
+            pill_border_left: "rgba(255, 255, 255, 0.72)",
+            pill_border_right: "rgba(24, 28, 38, 0.12)",
+            pill_border_bottom: "rgba(24, 28, 38, 0.16)",
+            orb_border_top: "rgba(255, 255, 255, 0.88)",
+            orb_border_left: "rgba(255, 255, 255, 0.68)",
+            orb_border_right: "rgba(24, 28, 38, 0.12)",
+            orb_border_bottom: "rgba(24, 28, 38, 0.16)",
+            glass_shadow: "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 4px 12px rgba(0, 0, 0, 0.14)",
+            orb_shadow: "inset 0 1px 1px rgba(255, 255, 255, 0.86), inset 0 -1px 1px rgba(0, 0, 0, 0.06)",
+            cc_glass_shadow: "inset 0 1px 0 rgba(255, 255, 255, 0.80), inset 0 -1px 0 rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.12)",
+            pearl_gradient: "linear-gradient(180deg, rgba(24, 28, 38, 0.84) 0%, rgba(44, 52, 72, 0.76) 100%)",
+            pearl_shadow: "inset 0 1px 1px rgba(255, 255, 255, 0.24), 0 0 6px rgba(0, 0, 0, 0.12)",
+            divider: "rgba(18, 22, 32, 0.14)",
+            item_hover: "rgba(18, 22, 32, 0.09)",
             dot_running: "rgba(24, 28, 38, 0.48)",
             dot_focused: "rgba(24, 28, 38, 0.92)",
-            dot_urgent: "#ff9500",
-            action_bg: "rgba(255, 255, 255, 0.56)",
-            action_border: "rgba(18, 22, 32, 0.10)",
-            action_fg: "rgba(24, 28, 38, 0.88)",
-            destructive_hover_bg: "rgba(255, 59, 48, 0.90)",
+            dot_urgent: "#ff453a",
+            action_fg: "rgba(24, 28, 38, 0.90)",
+            action_shadow: "none",
+            destructive_gradient: "linear-gradient(145deg, rgba(255, 82, 72, 0.94) 0%, rgba(218, 48, 42, 0.88) 100%)",
+            destructive_border: "rgba(255, 170, 160, 0.65)",
             close_hover_fg: "#ffffff",
-            disabled_fg: "rgba(24, 28, 38, 0.30)",
-            popover_bg: "rgba(250, 250, 252, 0.96)",
-            popover_border: "rgba(18, 22, 32, 0.12)",
-            popover_fg: "#1c1c1e",
-            handle_bg: "rgba(24, 28, 38, 0.42)",
-            handle_border: "rgba(255, 255, 255, 0.60)",
+            disabled_fg: "rgba(24, 28, 38, 0.46)",
+            popover_bg: "rgba(246, 248, 255, 0.82)",
+            popover_fg: "#1f1e25",
+            drawer_bg: "rgba(244, 246, 255, 0.72)",
+            drawer_gradient: "linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(235, 240, 252, 0.10) 45%, rgba(210, 218, 238, 0.22) 100%)",
+            card_bg: "rgba(255, 255, 255, 0.28)",
+            handle_bg: "rgba(31, 30, 37, 0.52)",
+            handle_border: "rgba(255, 255, 255, 0.70)",
         }
-    };
-
-    let drawer_search_bg = if is_dark {
-        "rgba(255, 255, 255, 0.11)"
-    } else {
-        "rgba(255, 255, 255, 0.72)"
     };
 
     let launch_bounce_css = if dur > 0 {
@@ -429,11 +452,16 @@ pub fn generate_css(
 .{scope} button.idock-action-btn:active,
 .{scope} button.idock-action-btn:focus,
 .{scope} button.idock-action-btn:focus-visible {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {action_fg};
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
     transform: none;
@@ -443,11 +471,15 @@ pub fn generate_css(
 .{scope} button.idock-close-btn.no-window:active,
 .{scope} button.idock-close-btn.no-window:focus,
 .{scope} button.idock-close-btn.no-window:focus-visible {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {disabled_fg};
     opacity: 0.72;
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
     transform: none;
@@ -457,11 +489,14 @@ pub fn generate_css(
 .{scope} button.idock-drawer-close-btn:active,
 .{scope} button.idock-drawer-close-btn:focus,
 .{scope} button.idock-drawer-close-btn:focus-visible {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border-color: {popover_border};
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     color: {popover_fg};
-    box-shadow: none;
+    box-shadow: {glass_shadow};
     outline: none;
     outline-width: 0;
     transform: none;
@@ -482,12 +517,21 @@ pub fn generate_css(
 }}
 "#,
             scope = scope,
-            action_bg = palette.action_bg,
-            action_border = palette.action_border,
+            orb_gradient = palette.orb_gradient,
+            orb_border_top = palette.orb_border_top,
+            orb_border_left = palette.orb_border_left,
+            orb_border_right = palette.orb_border_right,
+            orb_border_bottom = palette.orb_border_bottom,
+            orb_shadow = palette.orb_shadow,
+            glass_gradient = palette.glass_gradient,
+            pill_border_top = palette.pill_border_top,
+            pill_border_left = palette.pill_border_left,
+            pill_border_right = palette.pill_border_right,
+            pill_border_bottom = palette.pill_border_bottom,
+            glass_shadow = palette.glass_shadow,
+            card_bg = palette.card_bg,
             action_fg = palette.action_fg,
             disabled_fg = palette.disabled_fg,
-            drawer_search_bg = drawer_search_bg,
-            popover_border = palette.popover_border,
             popover_fg = palette.popover_fg,
         )
     } else {
@@ -528,22 +572,32 @@ pub fn generate_css(
 }}
 
 .{scope} button.idock-action-btn:hover {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {action_fg};
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
     transform: translateY(-2px) scale(1.07);
 }}
 
 .{scope} button.idock-action-btn:active {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {action_fg};
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
     transform: scale(0.91);
@@ -551,11 +605,16 @@ pub fn generate_css(
 
 .{scope} button.idock-action-btn:focus,
 .{scope} button.idock-action-btn:focus-visible {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {action_fg};
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
 }}
@@ -564,32 +623,42 @@ pub fn generate_css(
 .{scope} button.idock-close-btn.no-window:active,
 .{scope} button.idock-close-btn.no-window:focus,
 .{scope} button.idock-close-btn.no-window:focus-visible {{
-    background-color: {action_bg};
-    background-image: none;
-    border-color: {action_border};
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {disabled_fg};
     opacity: 0.72;
+    box-shadow: {orb_shadow};
     outline: none;
     outline-width: 0;
 }}
 
 .{scope} button.idock-drawer-close-btn:hover {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border-color: {popover_border};
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     color: {popover_fg};
-    box-shadow: none;
+    box-shadow: {glass_shadow};
     outline: none;
     outline-width: 0;
     transform: scale(1.07);
 }}
 
 .{scope} button.idock-drawer-close-btn:active {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border-color: {popover_border};
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     color: {popover_fg};
-    box-shadow: none;
+    box-shadow: {glass_shadow};
     outline: none;
     outline-width: 0;
     transform: scale(0.91);
@@ -597,11 +666,14 @@ pub fn generate_css(
 
 .{scope} button.idock-drawer-close-btn:focus,
 .{scope} button.idock-drawer-close-btn:focus-visible {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border-color: {popover_border};
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     color: {popover_fg};
-    box-shadow: none;
+    box-shadow: {glass_shadow};
     outline: none;
     outline-width: 0;
 }}
@@ -641,12 +713,21 @@ pub fn generate_css(
 "#,
             scope = scope,
             hover_transform = hover_transform,
-            action_bg = palette.action_bg,
-            action_border = palette.action_border,
+            orb_gradient = palette.orb_gradient,
+            orb_border_top = palette.orb_border_top,
+            orb_border_left = palette.orb_border_left,
+            orb_border_right = palette.orb_border_right,
+            orb_border_bottom = palette.orb_border_bottom,
+            orb_shadow = palette.orb_shadow,
+            glass_gradient = palette.glass_gradient,
+            pill_border_top = palette.pill_border_top,
+            pill_border_left = palette.pill_border_left,
+            pill_border_right = palette.pill_border_right,
+            pill_border_bottom = palette.pill_border_bottom,
+            glass_shadow = palette.glass_shadow,
+            card_bg = palette.card_bg,
             action_fg = palette.action_fg,
             disabled_fg = palette.disabled_fg,
-            drawer_search_bg = drawer_search_bg,
-            popover_border = palette.popover_border,
             popover_fg = palette.popover_fg,
         )
     };
@@ -664,6 +745,7 @@ window.idock-window.csd.{scope} {{
     outline: none;
     margin: 0;
     padding: 0;
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
 }}
 
 window.idock-window.{scope} decoration,
@@ -683,15 +765,17 @@ window.idock-window.{scope} revealer,
 }}
 
 .{scope} .idock-pill {{
-    background-color: transparent;
-    background-image: linear-gradient(180deg, {pill_top}, {pill_bottom});
+    background-color: {pill_base_bg};
+    background-image: {pill_sheen};
     background-clip: padding-box;
     border-radius: {radius}px;
-    border: 1px solid {pill_border};
-    box-shadow:
-        inset 0 1px 0 0 {pill_inset},
-        0 12px 30px -6px {pill_shadow},
-        0 2px 8px -2px {pill_shadow};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    box-shadow: {glass_shadow};
     padding: {py}px {px}px;
 }}
 
@@ -742,10 +826,7 @@ window.idock-window.{scope} revealer,
     margin: 0;
     min-width: {btn_min}px;
     min-height: {btn_min}px;
-    transition:
-        transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color {dur}ms ease,
-        box-shadow {dur}ms ease;
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
 .{scope} .idock-dot {{
@@ -766,6 +847,7 @@ window.idock-window.{scope} revealer,
 .{scope} .idock-dot.focused {{
     min-width: 12px;
     background-color: {dot_focused};
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
 }}
 
 .{scope} .idock-dot.urgent {{
@@ -793,19 +875,20 @@ window.idock-window.{scope} revealer,
     padding: 0;
     margin: 0;
     border-radius: {action_radius}px;
-    background-color: {action_bg};
-    background-image: none;
+    background-color: transparent;
+    background-image: {orb_gradient};
     background-clip: padding-box;
-    border: 1px solid {action_border};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
     color: {action_fg};
+    text-shadow: {action_shadow};
     outline: none;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
-    transition:
-        transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color {dur}ms ease,
-        color {dur}ms ease,
-        border-color {dur}ms ease,
-        box-shadow {dur}ms ease;
+    box-shadow: {orb_shadow};
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
 .{scope} button.idock-close-btn.no-window {{
@@ -834,7 +917,9 @@ window.idock-window.{scope} revealer,
     border-radius: 999px;
     background-color: {handle_bg};
     border: 1px solid {handle_border};
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.90),
+        0 1px 4px rgba(0, 0, 0, 0.25);
     transition:
         background-color {dur}ms ease,
         min-width {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -846,51 +931,68 @@ window.idock-window.{scope} revealer,
 
 popover.idock-popover.{scope} > contents {{
     background-color: {popover_bg};
-    background-image: none;
+    background-image: {glass_gradient};
     background-clip: padding-box;
     color: {popover_fg};
-    border: 1px solid {popover_border};
-    border-radius: 16px;
-    padding: 6px;
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.30);
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    border-radius: 26px;
+    padding: 8px;
+    box-shadow: {glass_shadow};
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
 }}
 
 popover.idock-popover.{scope} button.idock-menu-item {{
     background: transparent;
     background-image: none;
-    border: none;
+    border: 1px solid transparent;
     box-shadow: none;
     outline: none;
-    border-radius: 10px;
+    border-radius: 999px;
     min-height: {menu_min_height}px;
     padding: 8px 14px;
     color: {popover_fg};
+    text-shadow: {action_shadow};
 }}
 
 popover.idock-popover.{scope} button.idock-menu-item:hover,
 popover.idock-popover.{scope} button.idock-menu-item:active {{
     background-color: {item_hover};
-    background-image: none;
-    box-shadow: none;
+    background-image: {cc_glass_gradient};
+    border-color: {pill_border_right};
+    box-shadow: {cc_glass_shadow};
 }}
 
 popover.idock-popover.{scope} button.idock-menu-item.destructive:hover,
 popover.idock-popover.{scope} button.idock-menu-item.destructive:active {{
-    background-color: {destructive_hover_bg};
-    background-image: none;
+    background-color: transparent;
+    background-image: {destructive_gradient};
+    border-color: {destructive_border};
     color: {close_hover_fg};
+    box-shadow: {glass_shadow};
 }}
 
 tooltip,
 tooltip.background {{
     background-color: {popover_bg};
-    background-image: none;
+    background-image: {cc_glass_gradient};
     color: {popover_fg};
-    border: 1px solid {popover_border};
-    border-radius: 10px;
-    padding: 4px 10px;
-    box-shadow: none;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    border-radius: 999px;
+    padding: 4px 12px;
+    box-shadow: {cc_glass_shadow};
     outline: none;
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
+    font-size: 11px;
 }}
 
 tooltip label {{
@@ -901,10 +1003,12 @@ window.idock-drawer-window.{scope},
 window.idock-drawer-window.background.{scope},
 window.idock-drawer-window.csd.{scope} {{
     background-color: {drawer_bg};
-    background-image: none;
+    background-image: {drawer_gradient};
     border: none;
     box-shadow: none;
     outline: none;
+    color: {popover_fg};
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
 }}
 
 .{scope} .idock-drawer-content {{
@@ -912,22 +1016,29 @@ window.idock-drawer-window.csd.{scope} {{
 }}
 
 .{scope} .idock-drawer-header {{
-    margin-bottom: 14px;
+    margin-bottom: 18px;
 }}
 
 .{scope} entry.idock-drawer-search {{
-    background-color: {drawer_search_bg};
-    background-image: none;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
     color: {popover_fg};
-    border: 1px solid {popover_border};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     border-radius: 999px;
     min-height: 44px;
-    padding: 0 14px;
-    box-shadow: none;
+    padding: 0 16px;
+    box-shadow: {glass_shadow};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} entry.idock-drawer-search:focus-within {{
-    border-color: {action_fg};
+    border-top-color: {popover_fg};
+    border-bottom-color: {pill_border_top};
 }}
 
 .{scope} button.idock-drawer-close-btn {{
@@ -936,13 +1047,20 @@ window.idock-drawer-window.csd.{scope} {{
     padding: 0;
     margin: 0;
     border-radius: {drawer_close_radius}px;
-    background-color: {drawer_search_bg};
-    background-image: none;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
     background-clip: padding-box;
-    border: 1px solid {popover_border};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
     color: {popover_fg};
+    text-shadow: {action_shadow};
     outline: none;
-    box-shadow: none;
+    box-shadow: {glass_shadow};
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
 .{scope} scrolledwindow.idock-drawer-scroll,
@@ -963,16 +1081,14 @@ window.idock-drawer-window.csd.{scope} {{
     outline: none;
     padding: 10px 6px;
     color: {popover_fg};
-    transition:
-        transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color {dur}ms ease,
-        box-shadow {dur}ms ease;
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
 .{scope} .idock-drawer-label {{
     color: {popover_fg};
     font-size: 12px;
     margin-top: 6px;
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-drawer-empty {{
@@ -982,7 +1098,8 @@ window.idock-drawer-window.csd.{scope} {{
 }}
 
 popover.idock-tray-popover.{scope} > contents {{
-    padding: 12px;
+    padding: 14px;
+    border-radius: 28px;
 }}
 
 .{scope} .idock-tray-root {{
@@ -994,59 +1111,83 @@ popover.idock-tray-popover.{scope} > contents {{
     font-size: 13px;
     font-weight: 700;
     color: {popover_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-tray-clock {{
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 600;
     color: {disabled_fg};
+    background-image: {cc_glass_gradient};
+    border: 1px solid {pill_border_right};
+    border-radius: 999px;
+    padding: 2px 9px;
+    box-shadow: {cc_glass_shadow};
 }}
 
 .{scope} .idock-tray-badge {{
     font-size: 11px;
     font-weight: 600;
-    padding: 2px 7px;
+    padding: 2px 9px;
     border-radius: 999px;
-    background-color: {action_bg};
-    border: 1px solid {popover_border};
+    background-image: {cc_glass_gradient};
+    border: 1px solid {pill_border_right};
     color: {popover_fg};
+    box-shadow: {cc_glass_shadow};
 }}
 
 .{scope} .idock-stack-card {{
-    background-color: {drawer_search_bg};
-    border: 1px solid {popover_border};
-    border-radius: 12px;
-    padding: 8px 10px;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    border-radius: 18px;
+    padding: 9px 12px;
+    box-shadow: {orb_shadow};
 }}
 
 .{scope} .idock-stack-label {{
     font-size: 11px;
     font-weight: 700;
     color: {disabled_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-stack-value {{
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
     color: {popover_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-stack-detail {{
-    font-size: 11px;
+    font-size: 10px;
     color: {disabled_fg};
 }}
 
 .{scope} progressbar.idock-stack-bar trough {{
-    min-height: 5px;
+    min-height: 7px;
     border-radius: 999px;
-    background-color: {divider};
-    border: none;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
 }}
 
 .{scope} progressbar.idock-stack-bar progress {{
-    min-height: 5px;
+    min-height: 7px;
     border-radius: 999px;
-    background-color: {action_fg};
+    background-image: {pearl_gradient};
+    box-shadow: {pearl_shadow};
     border: none;
 }}
 
@@ -1077,12 +1218,17 @@ popover.idock-tray-popover.{scope} > contents {{
     font-size: 11px;
     font-weight: 700;
     color: {disabled_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-tray-count {{
     font-size: 11px;
     font-weight: 600;
-    color: {disabled_fg};
+    color: {popover_fg};
+    background-image: {cc_glass_gradient};
+    border: 1px solid {pill_border_right};
+    border-radius: 999px;
+    padding: 0 7px;
 }}
 
 .{scope} scrolledwindow.idock-tray-scroll,
@@ -1094,23 +1240,32 @@ popover.idock-tray-popover.{scope} > contents {{
 }}
 
 .{scope} button.idock-tray-row {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border: 1px solid {popover_border};
-    border-radius: 11px;
-    box-shadow: none;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    border-radius: 999px;
+    box-shadow: {orb_shadow};
     outline: none;
-    padding: 7px 10px;
+    padding: 7px 12px;
     min-height: {menu_min_height}px;
     color: {popover_fg};
+    text-shadow: {action_shadow};
     transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
 .{scope} button.idock-tray-row:hover {{
-    background-color: {drawer_search_bg};
-    background-image: none;
-    border-color: {popover_border};
-    box-shadow: none;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
     outline: none;
     transform: translateY(-1px) scale(1.015);
 }}
@@ -1131,30 +1286,39 @@ popover.idock-tray-popover.{scope} > contents {{
     padding: 8px 4px;
 }}
 
+{launch_bounce_css}
+{interaction_css}
 .{scope} button.idock-tray-btn.has-attention {{
     border-color: {dot_urgent};
 }}
-{launch_bounce_css}
-{interaction_css}
 "#,
         scope = scope,
-        drawer_bg = if is_dark {
-            "rgba(16, 16, 22, 0.90)"
-        } else {
-            "rgba(244, 245, 250, 0.92)"
-        },
-        drawer_search_bg = drawer_search_bg,
+        drawer_bg = palette.drawer_bg,
+        drawer_gradient = palette.drawer_gradient,
         drawer_pad_y = if layout.is_compact { 18 } else { 32 },
         drawer_pad_x = if layout.is_compact { 12 } else { 36 },
         outer_top = outer_top,
         outer_px = layout.outer_padding_x,
         margin_bottom = config.margin_bottom,
-        pill_top = pill_top,
-        pill_bottom = pill_bottom,
+        pill_base_bg = pill_base_bg,
+        pill_sheen = pill_sheen,
+        pill_border_top = palette.pill_border_top,
+        pill_border_left = palette.pill_border_left,
+        pill_border_right = palette.pill_border_right,
+        pill_border_bottom = palette.pill_border_bottom,
+        glass_gradient = palette.glass_gradient,
+        glass_shadow = palette.glass_shadow,
+        orb_gradient = palette.orb_gradient,
+        orb_border_top = palette.orb_border_top,
+        orb_border_left = palette.orb_border_left,
+        orb_border_right = palette.orb_border_right,
+        orb_border_bottom = palette.orb_border_bottom,
+        orb_shadow = palette.orb_shadow,
+        cc_glass_gradient = palette.cc_glass_gradient,
+        cc_glass_shadow = palette.cc_glass_shadow,
+        pearl_gradient = palette.pearl_gradient,
+        pearl_shadow = palette.pearl_shadow,
         radius = layout.corner_radius,
-        pill_border = palette.pill_border,
-        pill_inset = palette.pill_inset,
-        pill_shadow = palette.pill_shadow,
         py = layout.padding_y,
         px = layout.padding_x,
         bounce_room = bounce_room,
@@ -1171,10 +1335,10 @@ popover.idock-tray-popover.{scope} > contents {{
         actions_mb = actions_margin_bottom,
         btn_size = layout.action_btn_size,
         action_radius = action_radius,
-        action_bg = palette.action_bg,
-        action_border = palette.action_border,
         action_fg = palette.action_fg,
-        destructive_hover_bg = palette.destructive_hover_bg,
+        action_shadow = palette.action_shadow,
+        destructive_gradient = palette.destructive_gradient,
+        destructive_border = palette.destructive_border,
         close_hover_fg = palette.close_hover_fg,
         disabled_fg = palette.disabled_fg,
         trigger_width = layout.trigger_width,
@@ -1187,8 +1351,8 @@ popover.idock-tray-popover.{scope} > contents {{
         handle_border = palette.handle_border,
         menu_min_height = menu_min_height,
         popover_bg = palette.popover_bg,
-        popover_border = palette.popover_border,
         popover_fg = palette.popover_fg,
+        card_bg = palette.card_bg,
         item_hover = palette.item_hover,
         drawer_close_radius = drawer_close_radius,
         launch_bounce_css = launch_bounce_css,
@@ -1197,23 +1361,38 @@ popover.idock-tray-popover.{scope} > contents {{
 }
 
 struct Palette {
-    pill_border: &'static str,
-    pill_inset: &'static str,
-    pill_shadow: &'static str,
+    glass_gradient: &'static str,
+    orb_gradient: &'static str,
+    cc_glass_gradient: &'static str,
+    pill_border_top: &'static str,
+    pill_border_left: &'static str,
+    pill_border_right: &'static str,
+    pill_border_bottom: &'static str,
+    orb_border_top: &'static str,
+    orb_border_left: &'static str,
+    orb_border_right: &'static str,
+    orb_border_bottom: &'static str,
+    glass_shadow: &'static str,
+    orb_shadow: &'static str,
+    cc_glass_shadow: &'static str,
+    pearl_gradient: &'static str,
+    pearl_shadow: &'static str,
     divider: &'static str,
     item_hover: &'static str,
     dot_running: &'static str,
     dot_focused: &'static str,
     dot_urgent: &'static str,
-    action_bg: &'static str,
-    action_border: &'static str,
     action_fg: &'static str,
-    destructive_hover_bg: &'static str,
+    action_shadow: &'static str,
+    destructive_gradient: &'static str,
+    destructive_border: &'static str,
     close_hover_fg: &'static str,
     disabled_fg: &'static str,
     popover_bg: &'static str,
-    popover_border: &'static str,
     popover_fg: &'static str,
+    drawer_bg: &'static str,
+    drawer_gradient: &'static str,
+    card_bg: &'static str,
     handle_bg: &'static str,
     handle_border: &'static str,
 }
@@ -1239,8 +1418,14 @@ mod tests {
         assert!(dark.contains(".idock-mon-0 .idock-apps-inner"));
         assert!(dark.contains("window.idock-window.csd.idock-mon-0"));
         assert!(dark.contains("background-clip: padding-box;"));
+        assert!(dark.contains("rgba(31, 30, 37,"));
+        assert!(dark.contains("linear-gradient(135deg,"));
+        assert!(dark.contains("border-top-color:"));
+        assert!(dark.contains("MesloLGLDZ Nerd Font Regular"));
+        assert!(dark.contains("progressbar.idock-stack-bar progress"));
+        assert!(dark.contains("#ff6961"));
         assert!(light.contains(".idock-mon-1 .idock-pill"));
-        assert!(light.contains("rgba(252, 252, 255"));
+        assert!(light.contains("rgba(244, 246, 255,"));
         assert_ne!(dark, light);
     }
 
@@ -1349,13 +1534,14 @@ mod tests {
         let layout = compute_layout(&light_cfg, None, light_cfg.pinned.len());
         assert!(!resolve_is_dark(&light_cfg, true));
         let light_css = generate_css(&light_cfg, false, &layout, "idock-mon-0");
-        assert!(light_css.contains("background-image: linear-gradient(180deg, rgba(246, 246, 251"));
+        assert!(light_css.contains("background-color: rgba(245, 245, 250, 0.72);"));
+        assert!(light_css.contains("background-image: linear-gradient(135deg,"));
 
         light_cfg.bg_color = Some("rgba(16, 24, 40, 0.85)".into());
         assert!(resolve_is_dark(&light_cfg, false));
         let dark_css = generate_css(&light_cfg, true, &layout, "idock-mon-0");
-        assert!(dark_css.contains("0.91"));
-        assert!(dark_css.contains("0.81"));
+        assert!(dark_css.contains("background-color: rgba(16, 24, 40, 0.85);"));
+        assert!(dark_css.contains("background-image: linear-gradient(135deg,"));
     }
 
     #[test]
