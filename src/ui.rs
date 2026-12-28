@@ -549,7 +549,7 @@ pub fn build_ui(
         gtk4::style_context_add_provider_for_display(
             &display,
             &user_provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
         );
     }
 
@@ -1009,6 +1009,9 @@ fn spawn_dock_instance(
         let btn = Button::new();
         btn.add_css_class("idock-action-btn");
         btn.add_css_class("idock-drawer-btn");
+        btn.add_css_class("circular");
+        btn.set_halign(Align::Center);
+        btn.set_valign(Align::Center);
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_drawer_icon);
         btn.set_child(Some(&icon));
@@ -1053,6 +1056,9 @@ fn spawn_dock_instance(
         let btn = Button::new();
         btn.add_css_class("idock-action-btn");
         btn.add_css_class("idock-back-btn");
+        btn.add_css_class("circular");
+        btn.set_halign(Align::Center);
+        btn.set_valign(Align::Center);
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_back_icon);
         btn.set_child(Some(&icon));
@@ -1075,6 +1081,9 @@ fn spawn_dock_instance(
         let btn = Button::new();
         btn.add_css_class("idock-action-btn");
         btn.add_css_class("idock-close-btn");
+        btn.add_css_class("circular");
+        btn.set_halign(Align::Center);
+        btn.set_valign(Align::Center);
         btn.set_focusable(false);
         let icon = create_vector_icon(icon_draw_size, draw_close_icon);
         btn.set_child(Some(&icon));
@@ -1389,6 +1398,9 @@ fn create_app_slot(
     let icon = load_app_icon_for_theme(resolved, icon_size, config.icon_theme.as_deref());
     let button = Button::new();
     button.add_css_class("idock-app-btn");
+    button.add_css_class("circular");
+    button.set_halign(Align::Center);
+    button.set_valign(Align::Center);
     button.set_focusable(false);
     button.set_child(Some(icon.widget()));
     set_tooltip_enabled(
@@ -2400,10 +2412,13 @@ fn install_css(config: &Config, layout: &EffectiveLayout, scope_class: &str) -> 
     provider.load_from_string(&style::generate_css(config, is_dark, layout, scope_class));
 
     if let Some(display) = gdk::Display::default() {
+        // Outrank desktop ~/.config/gtk-4.0/gtk.css (PRIORITY_USER) so global button/window
+        // rules cannot turn dock corners black or override circular buttons and hover styles.
+        // Explicit `idock --css` overrides load higher at STYLE_PROVIDER_PRIORITY_USER + 2.
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
     }
 

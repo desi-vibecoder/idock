@@ -320,13 +320,19 @@ pub fn generate_css(
     let actions_margin_left = if layout.is_compact { 0 } else { 2 };
     let actions_margin_bottom = if layout.is_compact { 4 } else { 6 };
 
+    let action_radius = layout.action_btn_outer() / 2;
+    let app_btn_radius = layout.app_btn_outer() / 2;
+    let drawer_close_radius = 23; // (44px min-size + 2 * 1px border) / 2
+
     let palette = if is_dark {
         Palette {
             pill_border: "rgba(255, 255, 255, 0.16)",
             pill_inset: "rgba(255, 255, 255, 0.14)",
             pill_shadow: "rgba(0, 0, 0, 0.44)",
             divider: "rgba(255, 255, 255, 0.18)",
-            item_hover: "rgba(255, 255, 255, 0.12)",
+            item_hover: "rgba(255, 255, 255, 0.16)",
+            item_active: "rgba(255, 255, 255, 0.24)",
+            item_hover_ring: "rgba(255, 255, 255, 0.18)",
             item_focused: "rgba(255, 255, 255, 0.10)",
             dot_running: "rgba(255, 255, 255, 0.62)",
             dot_focused: "rgba(255, 255, 255, 0.96)",
@@ -335,7 +341,10 @@ pub fn generate_css(
             action_border: "rgba(255, 255, 255, 0.16)",
             action_fg: "rgba(255, 255, 255, 0.92)",
             action_hover_bg: "rgba(255, 255, 255, 0.22)",
-            close_hover_bg: "rgba(255, 69, 58, 0.90)",
+            action_hover_border: "rgba(255, 255, 255, 0.28)",
+            close_hover_bg: "rgba(255, 69, 58, 0.46)",
+            close_hover_border: "rgba(255, 69, 58, 0.62)",
+            destructive_hover_bg: "rgba(255, 69, 58, 0.88)",
             close_hover_fg: "#ffffff",
             disabled_fg: "rgba(255, 255, 255, 0.30)",
             popover_bg: "rgba(32, 32, 38, 0.96)",
@@ -350,7 +359,9 @@ pub fn generate_css(
             pill_inset: "rgba(255, 255, 255, 0.85)",
             pill_shadow: "rgba(0, 0, 0, 0.20)",
             divider: "rgba(18, 22, 32, 0.16)",
-            item_hover: "rgba(18, 22, 32, 0.08)",
+            item_hover: "rgba(18, 22, 32, 0.10)",
+            item_active: "rgba(18, 22, 32, 0.16)",
+            item_hover_ring: "rgba(255, 255, 255, 0.55)",
             item_focused: "rgba(18, 22, 32, 0.06)",
             dot_running: "rgba(24, 28, 38, 0.48)",
             dot_focused: "rgba(24, 28, 38, 0.92)",
@@ -358,8 +369,11 @@ pub fn generate_css(
             action_bg: "rgba(255, 255, 255, 0.56)",
             action_border: "rgba(18, 22, 32, 0.10)",
             action_fg: "rgba(24, 28, 38, 0.88)",
-            action_hover_bg: "rgba(255, 255, 255, 0.86)",
-            close_hover_bg: "rgba(255, 59, 48, 0.92)",
+            action_hover_bg: "rgba(255, 255, 255, 0.72)",
+            action_hover_border: "rgba(18, 22, 32, 0.18)",
+            close_hover_bg: "rgba(255, 59, 48, 0.62)",
+            close_hover_border: "rgba(255, 59, 48, 0.74)",
+            destructive_hover_bg: "rgba(255, 59, 48, 0.90)",
             close_hover_fg: "#ffffff",
             disabled_fg: "rgba(24, 28, 38, 0.30)",
             popover_bg: "rgba(250, 250, 252, 0.96)",
@@ -381,6 +395,7 @@ pub fn generate_css(
     background: transparent;
     background-color: transparent;
     background-image: none;
+    border: none;
     box-shadow: none;
     outline: none;
     outline-width: 0;
@@ -395,6 +410,7 @@ pub fn generate_css(
     background-image: none;
     border-color: {action_border};
     color: {action_fg};
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
     outline: none;
     outline-width: 0;
     transform: none;
@@ -405,6 +421,7 @@ pub fn generate_css(
 .{scope} button.idock-close-btn.no-window:focus,
 .{scope} button.idock-close-btn.no-window:focus-visible {{
     background-color: {action_bg};
+    background-image: none;
     border-color: {action_border};
     color: {disabled_fg};
     opacity: 0.72;
@@ -418,8 +435,10 @@ pub fn generate_css(
 .{scope} button.idock-drawer-close-btn:focus,
 .{scope} button.idock-drawer-close-btn:focus-visible {{
     background-color: {drawer_search_bg};
+    background-image: none;
     border-color: {popover_border};
     color: {popover_fg};
+    box-shadow: none;
     outline: none;
     outline-width: 0;
 }}
@@ -431,6 +450,7 @@ pub fn generate_css(
     background: transparent;
     background-color: transparent;
     background-image: none;
+    border: none;
     box-shadow: none;
     outline: none;
     outline-width: 0;
@@ -455,32 +475,61 @@ pub fn generate_css(
             r#"
 .{scope} button.idock-app-btn:hover {{
     background-color: {item_hover};
+    background-image: none;
+    border: none;
+    border-radius: {app_btn_radius}px;
+    box-shadow: inset 0 0 0 1px {item_hover_ring};
+    outline: none;
     transform: {hover_transform};
 }}
 
 .{scope} button.idock-app-btn:active {{
-    background-color: {item_hover};
+    background-color: {item_active};
+    background-image: none;
+    border: none;
+    border-radius: {app_btn_radius}px;
+    box-shadow: inset 0 0 0 1px {item_hover_ring};
+    outline: none;
     transform: translateY(-1px) scale(0.92);
 }}
 
 .{scope} button.idock-app-btn.focused {{
     background-color: {item_focused};
+    background-image: none;
+    border-radius: {app_btn_radius}px;
+    box-shadow: none;
+    outline: none;
 }}
 
 .{scope} button.idock-action-btn:hover {{
     background-color: {action_hover_bg};
+    background-image: none;
+    border-color: {action_hover_border};
+    border-radius: {action_radius}px;
+    box-shadow:
+        inset 0 1px 0 0 {pill_inset},
+        0 3px 10px rgba(0, 0, 0, 0.14);
+    outline: none;
     transform: translateY(-2px) scale(1.07);
 }}
 
 .{scope} button.idock-action-btn:active {{
+    background-color: {action_hover_bg};
+    background-image: none;
+    border-color: {action_hover_border};
+    border-radius: {action_radius}px;
+    box-shadow: inset 0 1px 0 0 {pill_inset};
+    outline: none;
     transform: scale(0.91);
 }}
 
 .{scope} button.idock-close-btn:hover,
 .{scope} button.idock-close-btn:active {{
     background-color: {close_hover_bg};
-    border-color: {close_hover_bg};
+    background-image: none;
+    border-color: {close_hover_border};
     color: {close_hover_fg};
+    outline: none;
 }}
 
 .{scope} button.idock-close-btn.no-window:hover,
@@ -492,27 +541,45 @@ pub fn generate_css(
 .{scope} button.idock-drawer-close-btn:hover,
 .{scope} button.idock-drawer-close-btn:active {{
     background-color: {close_hover_bg};
-    border-color: {close_hover_bg};
+    background-image: none;
+    border-color: {close_hover_border};
     color: {close_hover_fg};
+    box-shadow: none;
+    outline: none;
 }}
 
 .{scope} button.idock-drawer-tile:hover,
 .{scope} button.idock-drawer-tile:focus {{
     background-color: {item_hover};
+    background-image: none;
+    border: none;
+    box-shadow: inset 0 0 0 1px {item_hover_ring};
+    outline: none;
     transform: scale(1.04);
 }}
 
 .{scope} button.idock-drawer-tile:active {{
-    background-color: {item_hover};
+    background-color: {item_active};
+    background-image: none;
+    border: none;
+    box-shadow: inset 0 0 0 1px {item_hover_ring};
+    outline: none;
     transform: scale(0.95);
 }}
 "#,
             scope = scope,
+            app_btn_radius = app_btn_radius,
+            action_radius = action_radius,
             item_hover = palette.item_hover,
+            item_active = palette.item_active,
+            item_hover_ring = palette.item_hover_ring,
             item_focused = palette.item_focused,
             hover_transform = hover_transform,
             action_hover_bg = palette.action_hover_bg,
+            action_hover_border = palette.action_hover_border,
+            pill_inset = palette.pill_inset,
             close_hover_bg = palette.close_hover_bg,
+            close_hover_border = palette.close_hover_border,
             close_hover_fg = palette.close_hover_fg,
         )
     };
@@ -520,24 +587,38 @@ pub fn generate_css(
     format!(
         r#"
 window.idock-window.{scope},
-window.idock-window.background.{scope} {{
+window.idock-window.background.{scope},
+window.idock-window.csd.{scope} {{
     background: transparent;
     background-color: transparent;
+    background-image: none;
     box-shadow: none;
     border: none;
+    outline: none;
+    margin: 0;
+    padding: 0;
 }}
 
-.{scope} .idock-root {{
+window.idock-window.{scope} decoration,
+window.idock-window.{scope} revealer,
+.{scope} .idock-root,
+.{scope} .idock-outer {{
     background: transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    outline: none;
 }}
 
 .{scope} .idock-outer {{
     padding: {outer_top}px {outer_px}px {margin_bottom}px {outer_px}px;
-    background: transparent;
 }}
 
 .{scope} .idock-pill {{
+    background-color: transparent;
     background-image: linear-gradient(180deg, {pill_top}, {pill_bottom});
+    background-clip: padding-box;
     border-radius: {radius}px;
     border: 1px solid {pill_border};
     box-shadow:
@@ -550,6 +631,7 @@ window.idock-window.background.{scope} {{
 .{scope} scrolledwindow.idock-apps-scroll,
 .{scope} scrolledwindow.idock-apps-scroll > viewport {{
     background: transparent;
+    background-image: none;
     border: none;
     box-shadow: none;
 }}
@@ -563,21 +645,27 @@ window.idock-window.background.{scope} {{
 .{scope} .idock-app-slot {{
     padding: 0;
     margin: 0;
+    background: transparent;
+    background-image: none;
 }}
 
 .{scope} button.idock-app-btn {{
     background: transparent;
+    background-color: transparent;
     background-image: none;
+    background-clip: padding-box;
     border: none;
-    border-radius: 14px;
+    border-radius: {app_btn_radius}px;
     box-shadow: none;
     outline: none;
     padding: {btn_pad}px;
+    margin: 0;
     min-width: {btn_min}px;
     min-height: {btn_min}px;
     transition:
         transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color {dur}ms ease;
+        background-color {dur}ms ease,
+        box-shadow {dur}ms ease;
 }}
 
 .{scope} .idock-dot {{
@@ -615,15 +703,19 @@ window.idock-window.background.{scope} {{
 .{scope} .idock-actions-box {{
     margin-left: {actions_ml}px;
     margin-bottom: {actions_mb}px;
+    background: transparent;
+    background-image: none;
 }}
 
 .{scope} button.idock-action-btn {{
     min-width: {btn_size}px;
     min-height: {btn_size}px;
     padding: 0;
-    border-radius: 999px;
+    margin: 0;
+    border-radius: {action_radius}px;
     background-color: {action_bg};
     background-image: none;
+    background-clip: padding-box;
     border: 1px solid {action_border};
     color: {action_fg};
     outline: none;
@@ -632,7 +724,8 @@ window.idock-window.background.{scope} {{
         transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
         background-color {dur}ms ease,
         color {dur}ms ease,
-        border-color {dur}ms ease;
+        border-color {dur}ms ease,
+        box-shadow {dur}ms ease;
 }}
 
 .{scope} button.idock-close-btn.no-window {{
@@ -649,7 +742,9 @@ window.idock-window.background.{scope} {{
 .{scope} .idock-reveal-strip {{
     min-width: {trigger_width}px;
     min-height: {trigger_height}px;
+    background: transparent;
     background-color: transparent;
+    background-image: none;
 }}
 
 .{scope} .idock-reveal-handle {{
@@ -671,6 +766,8 @@ window.idock-window.background.{scope} {{
 
 popover.idock-popover.{scope} > contents {{
     background-color: {popover_bg};
+    background-image: none;
+    background-clip: padding-box;
     color: {popover_fg};
     border: 1px solid {popover_border};
     border-radius: 16px;
@@ -683,6 +780,7 @@ popover.idock-popover.{scope} button.idock-menu-item {{
     background-image: none;
     border: none;
     box-shadow: none;
+    outline: none;
     border-radius: 10px;
     min-height: {menu_min_height}px;
     padding: 8px 14px;
@@ -692,17 +790,21 @@ popover.idock-popover.{scope} button.idock-menu-item {{
 popover.idock-popover.{scope} button.idock-menu-item:hover,
 popover.idock-popover.{scope} button.idock-menu-item:active {{
     background-color: {item_hover};
+    background-image: none;
+    box-shadow: none;
 }}
 
 popover.idock-popover.{scope} button.idock-menu-item.destructive:hover,
 popover.idock-popover.{scope} button.idock-menu-item.destructive:active {{
-    background-color: {close_hover_bg};
+    background-color: {destructive_hover_bg};
+    background-image: none;
     color: {close_hover_fg};
 }}
 
 tooltip,
 tooltip.background {{
     background-color: {popover_bg};
+    background-image: none;
     color: {popover_fg};
     border: 1px solid {popover_border};
     border-radius: 10px;
@@ -716,10 +818,13 @@ tooltip label {{
 }}
 
 window.idock-drawer-window.{scope},
-window.idock-drawer-window.background.{scope} {{
+window.idock-drawer-window.background.{scope},
+window.idock-drawer-window.csd.{scope} {{
     background-color: {drawer_bg};
+    background-image: none;
     border: none;
     box-shadow: none;
+    outline: none;
 }}
 
 .{scope} .idock-drawer-content {{
@@ -732,6 +837,7 @@ window.idock-drawer-window.background.{scope} {{
 
 .{scope} entry.idock-drawer-search {{
     background-color: {drawer_search_bg};
+    background-image: none;
     color: {popover_fg};
     border: 1px solid {popover_border};
     border-radius: 999px;
@@ -748,9 +854,11 @@ window.idock-drawer-window.background.{scope} {{
     min-width: 44px;
     min-height: 44px;
     padding: 0;
-    border-radius: 999px;
+    margin: 0;
+    border-radius: {drawer_close_radius}px;
     background-color: {drawer_search_bg};
     background-image: none;
+    background-clip: padding-box;
     border: 1px solid {popover_border};
     color: {popover_fg};
     outline: none;
@@ -760,12 +868,14 @@ window.idock-drawer-window.background.{scope} {{
 .{scope} scrolledwindow.idock-drawer-scroll,
 .{scope} scrolledwindow.idock-drawer-scroll > viewport {{
     background: transparent;
+    background-image: none;
     border: none;
     box-shadow: none;
 }}
 
 .{scope} button.idock-drawer-tile {{
     background: transparent;
+    background-color: transparent;
     background-image: none;
     border: none;
     border-radius: 18px;
@@ -775,7 +885,8 @@ window.idock-drawer-window.background.{scope} {{
     color: {popover_fg};
     transition:
         transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color {dur}ms ease;
+        background-color {dur}ms ease,
+        box-shadow {dur}ms ease;
 }}
 
 .{scope} .idock-drawer-label {{
@@ -817,8 +928,8 @@ window.idock-drawer-window.background.{scope} {{
         px = layout.padding_x,
         btn_pad = layout.btn_padding,
         btn_min = layout.app_btn_content,
+        app_btn_radius = app_btn_radius,
         dur = dur,
-        item_hover = palette.item_hover,
         dot_running = palette.dot_running,
         dot_focused = palette.dot_focused,
         dot_urgent = palette.dot_urgent,
@@ -827,10 +938,11 @@ window.idock-drawer-window.background.{scope} {{
         actions_ml = actions_margin_left,
         actions_mb = actions_margin_bottom,
         btn_size = layout.action_btn_size,
+        action_radius = action_radius,
         action_bg = palette.action_bg,
         action_border = palette.action_border,
         action_fg = palette.action_fg,
-        close_hover_bg = palette.close_hover_bg,
+        destructive_hover_bg = palette.destructive_hover_bg,
         close_hover_fg = palette.close_hover_fg,
         disabled_fg = palette.disabled_fg,
         trigger_width = layout.trigger_width,
@@ -845,6 +957,8 @@ window.idock-drawer-window.background.{scope} {{
         popover_bg = palette.popover_bg,
         popover_border = palette.popover_border,
         popover_fg = palette.popover_fg,
+        item_hover = palette.item_hover,
+        drawer_close_radius = drawer_close_radius,
         interaction_css = interaction_css,
     )
 }
@@ -855,6 +969,8 @@ struct Palette {
     pill_shadow: &'static str,
     divider: &'static str,
     item_hover: &'static str,
+    item_active: &'static str,
+    item_hover_ring: &'static str,
     item_focused: &'static str,
     dot_running: &'static str,
     dot_focused: &'static str,
@@ -863,7 +979,10 @@ struct Palette {
     action_border: &'static str,
     action_fg: &'static str,
     action_hover_bg: &'static str,
+    action_hover_border: &'static str,
     close_hover_bg: &'static str,
+    close_hover_border: &'static str,
+    destructive_hover_bg: &'static str,
     close_hover_fg: &'static str,
     disabled_fg: &'static str,
     popover_bg: &'static str,
@@ -891,9 +1010,29 @@ mod tests {
         assert!(dark.contains(".idock-mon-0 button.idock-app-btn.focused"));
         assert!(dark.contains(".idock-mon-0 .idock-reveal-handle"));
         assert!(dark.contains(".idock-mon-0 scrolledwindow.idock-apps-scroll"));
+        assert!(dark.contains("window.idock-window.csd.idock-mon-0"));
+        assert!(dark.contains("background-clip: padding-box;"));
         assert!(light.contains(".idock-mon-1 .idock-pill"));
         assert!(light.contains("rgba(252, 252, 255"));
         assert_ne!(dark, light);
+    }
+
+    #[test]
+    fn uses_circular_translucent_hover_on_desktop() {
+        let cfg = Config {
+            touch_mode: false,
+            icon_size: 52,
+            ..Default::default()
+        };
+        let layout = compute_layout(&cfg, Some(1920), cfg.pinned.len());
+        assert_eq!(layout.app_btn_outer(), 60);
+        assert_eq!(layout.action_btn_outer(), 50);
+        let css = generate_css(&cfg, true, &layout, "idock-mon-0");
+        assert!(css.contains("border-radius: 30px;"));
+        assert!(css.contains("border-radius: 25px;"));
+        assert!(css.contains("rgba(255, 255, 255, 0.16)"));
+        assert!(css.contains("rgba(255, 69, 58, 0.46)"));
+        assert!(css.contains("box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);"));
     }
 
     #[test]
@@ -906,7 +1045,8 @@ mod tests {
         let css = generate_css(&cfg, true, &layout, "idock-mon-0");
         assert!(css.contains(".idock-mon-0 button.idock-app-btn.focused"));
         assert!(css.contains("background-color: transparent;"));
-        assert!(!css.contains("rgba(255, 69, 58, 0.90);\n    border-color: rgba(255, 69, 58, 0.90);\n    color: #ffffff;\n}"));
+        assert!(!css.contains("button.idock-close-btn:hover"));
+        assert!(!css.contains("rgba(255, 69, 58, 0.46)"));
         assert!(css.contains(".idock-mon-0 button.idock-drawer-tile:hover"));
         assert!(css.contains(".idock-mon-0 .idock-dot.focused"));
         assert!(css.contains("outline-width: 0;"));

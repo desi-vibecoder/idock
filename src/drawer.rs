@@ -106,6 +106,9 @@ impl AppDrawer {
 
         let close_btn = Button::new();
         close_btn.add_css_class("idock-drawer-close-btn");
+        close_btn.add_css_class("circular");
+        close_btn.set_halign(Align::Center);
+        close_btn.set_valign(Align::Center);
         close_btn.set_focusable(!config.touch_mode);
         close_btn.set_child(Some(&ui::create_vector_icon(18, ui::draw_close_icon)));
         if config.show_tooltips && !config.touch_mode {
