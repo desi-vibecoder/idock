@@ -3,7 +3,11 @@ mod config;
 mod desktop;
 mod drawer;
 mod niri;
+mod stats_ipc;
 mod style;
+mod system_stats;
+mod tray;
+mod tray_popup;
 mod ui;
 
 use config::Config;
@@ -32,6 +36,9 @@ struct CliArgs {
     list_monitors: bool,
     print_default_config: bool,
     validate_config: bool,
+    show_state: bool,
+    get_var: Option<String>,
+    json_output: bool,
     show_help: bool,
     show_version: bool,
 }
@@ -47,6 +54,14 @@ fn parse_args() -> Result<CliArgs, String> {
             "--print-default-config" => parsed.print_default_config = true,
             "--validate-config" => parsed.validate_config = true,
             "--list-monitors" => parsed.list_monitors = true,
+            "state" | "--state" => parsed.show_state = true,
+            "--json" => parsed.json_output = true,
+            "get" | "--get" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing variable name argument for {arg}"))?;
+                parsed.get_var = Some(value);
+            }
             "--all-monitors" => parsed.all_monitors = true,
             "--auto-hide" => parsed.auto_hide = Some(true),
             "--no-auto-hide" => parsed.auto_hide = Some(false),
@@ -135,10 +150,17 @@ idock {} — iPadOS-style floating dock for niri (Arch Linux / Arch Linux ARM)
 
 USAGE:
     idock [OPTIONS]
+    idock state [--json]
+    idock get <VARIABLE>
+
+COMMANDS:
+    state, --state                 Print all idock_* magic variables (Eww style)
+    get, --get <VAR>               Print one idock_* variable value (e.g. idock_cpu)
 
 OPTIONS:
     -c, --config <PATH>            Path to TOML configuration file
         --css <PATH>               Path to an extra CSS stylesheet override
+        --json                     Format `state` output as a single JSON object
     -m, --monitor <NAME>           Display connector, comma list, or 'all' (overrides config)
         --all-monitors             Show dock on every connected display
         --multi-monitor-mode <M>   'dependent' (mirrored) or 'independent' (per-monitor configs)
@@ -156,9 +178,82 @@ OPTIONS:
         --print-default-config     Print the default config.toml to stdout
         --validate-config          Validate the config file and exit
     -V, --version                  Print version information
-    -h, --help                     Print this help message",
-        env!("CARGO_PKG_VERSION")
+    -h, --help                     Print this help message
+
+MAGIC VARIABLES:
+    {}",
+        env!("CARGO_PKG_VERSION"),
+        system_stats::MAGIC_VAR_NAMES.join(", ")
     );
+}
+
+fn run_state_query(config_path: &std::path::Path, json_output: bool) -> ExitCode {
+    if let Some(resp) = stats_ipc::query_daemon(&stats_ipc::IpcRequest::State) {
+        if resp.ok {
+            if let Some(val) = resp.value {
+                if json_output {
+                    println!("{val}");
+                    return ExitCode::SUCCESS;
+                }
+                if let Ok(vars) = serde_json::from_value::<system_stats::MagicVars>(val) {
+                    println!("{}", vars.format_state());
+                    return ExitCode::SUCCESS;
+                }
+            }
+        } else if let Some(err) = resp.error {
+            eprintln!("idock: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let vars = system_stats::StatsCollector::collect_one_shot(config_path);
+    if json_output {
+        match serde_json::to_string(&vars) {
+            Ok(s) => println!("{s}"),
+            Err(err) => {
+                eprintln!("idock: failed to serialize state: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        println!("{}", vars.format_state());
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_get_query(config_path: &std::path::Path, var_name: &str) -> ExitCode {
+    if let Some(resp) = stats_ipc::query_daemon(&stats_ipc::IpcRequest::Get {
+        var: var_name.to_string(),
+    }) {
+        if resp.ok {
+            if let Some(val) = resp.value {
+                print_json_value(&val);
+                return ExitCode::SUCCESS;
+            }
+        } else if let Some(err) = resp.error {
+            eprintln!("idock: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let vars = system_stats::StatsCollector::collect_one_shot(config_path);
+    match vars.get_value(var_name) {
+        Ok(val) => {
+            print_json_value(&val);
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("idock: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_json_value(val: &serde_json::Value) {
+    match val {
+        serde_json::Value::String(s) => println!("{s}"),
+        other => println!("{other}"),
+    }
 }
 
 fn list_monitors() -> ExitCode {
@@ -228,6 +323,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+
+    if cli.show_state {
+        return run_state_query(&resolved_path, cli.json_output);
+    }
+    if let Some(ref var_name) = cli.get_var {
+        return run_get_query(&resolved_path, var_name);
+    }
 
     // Apply CLI overrides and re-validate before startup.
     if cli.all_monitors {

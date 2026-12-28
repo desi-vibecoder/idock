@@ -208,6 +208,16 @@ pub struct Config {
     pub show_unpinned_running: bool,
     /// Show the full-display App Drawer button on the dock.
     pub show_app_drawer: bool,
+    /// Show the macOS-stack-style System & Tray button on the dock.
+    pub show_tray_button: bool,
+    /// Enable the built-in `idock_*` magic variables (polled on demand when tray is open or queried).
+    pub stats_enabled: bool,
+    /// Enable the D-Bus StatusNotifierItem (SNI) system tray inside the tray popup.
+    pub enable_system_tray: bool,
+    /// Refresh interval in ms for live stats while the tray popup is open (250..=60000).
+    pub stats_interval_ms: u64,
+    /// Refresh interval in ms for `idock_time` while the tray popup is open (250..=60000).
+    pub time_interval_ms: u64,
     /// Show the Back button on the right side of the dock.
     pub show_back_button: bool,
     /// Show the Close Active Window button on the right side of the dock.
@@ -405,6 +415,11 @@ impl Default for Config {
             show_running_dots: true,
             show_unpinned_running: false,
             show_app_drawer: true,
+            show_tray_button: true,
+            stats_enabled: true,
+            enable_system_tray: true,
+            stats_interval_ms: 2000,
+            time_interval_ms: 1000,
             show_back_button: true,
             show_close_button: true,
             back_action: ButtonAction::FocusPrevious,
@@ -614,6 +629,18 @@ impl Config {
             return Err(format!(
                 "animation_duration_ms must be <= 1000, got {}",
                 self.animation_duration_ms
+            ));
+        }
+        if !(250..=60_000).contains(&self.stats_interval_ms) {
+            return Err(format!(
+                "stats_interval_ms must be between 250 and 60000, got {}",
+                self.stats_interval_ms
+            ));
+        }
+        if !(250..=60_000).contains(&self.time_interval_ms) {
+            return Err(format!(
+                "time_interval_ms must be between 250 and 60000, got {}",
+                self.time_interval_ms
             ));
         }
         for (action_name, action, cmd_name, cmd) in [
@@ -913,8 +940,16 @@ show_tooltips = true
 show_running_dots = true
 show_unpinned_running = false
 show_app_drawer = true
+show_tray_button = true
 show_back_button = true
 show_close_button = true
+
+# Magic variables (idock_cpu, idock_ram, idock_disk, idock_battery, idock_temps,
+# idock_net, idock_time, idock_config_dir, idock_cmd, idock_executable) & system tray
+stats_enabled = true      # polled on demand when tray popup is open or via `idock get/state`
+enable_system_tray = true # StatusNotifierItem (SNI) background apps inside the tray popup
+stats_interval_ms = 2000  # live stats refresh while tray popup is open (250..=60000)
+time_interval_ms = 1000   # idock_time refresh while tray popup is open (250..=60000)
 
 # Right-side button actions (usable for back_action, back_hold_action, close_action, close_hold_action):
 # - "none"           : disabled

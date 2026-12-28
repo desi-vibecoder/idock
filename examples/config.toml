@@ -104,8 +104,17 @@ show_tooltips = true          # Hover tooltips (automatically off when touch_mod
 show_running_dots = true      # Indicator dot/pill beneath running and focused apps
 show_unpinned_running = true  # Show open unpinned apps after pinned icons
 show_app_drawer = true        # Show 3x3 App Drawer button (full-display launcher)
+show_tray_button = true       # Show macOS-stack System & Tray button
 show_back_button = true       # Show circular Back (<) button
 show_close_button = true      # Show circular Close (x) button
+
+# Built-in Eww-style magic variables (all lowercase: idock_cpu, idock_ram, idock_disk,
+# idock_battery, idock_temps, idock_net, idock_time, idock_config_dir, idock_cmd,
+# idock_executable) and StatusNotifierItem (SNI) system tray inside the tray popup.
+stats_enabled = true          # On-demand stats (tray popup or `idock state` / `idock get`)
+enable_system_tray = true     # Show background tray apps via org.kde.StatusNotifierWatcher
+stats_interval_ms = 2000      # Live stats refresh while tray popup is open (250..=60000 ms)
+time_interval_ms = 1000       # idock_time refresh while tray popup is open (250..=60000 ms)
 
 # ---------------------------------------------------------------------------
 # 7. Right-side button actions (tap & press-and-hold)

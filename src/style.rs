@@ -90,6 +90,7 @@ pub fn compute_layout(
     };
 
     let action_count = i32::from(config.show_app_drawer)
+        + i32::from(config.show_tray_button)
         + i32::from(config.show_back_button)
         + i32::from(config.show_close_button);
     let has_sep = action_count > 0 && (app_count > 0 || config.show_unpinned_running);
@@ -979,6 +980,160 @@ window.idock-drawer-window.csd.{scope} {{
     font-size: 15px;
     padding: 40px 16px;
 }}
+
+popover.idock-tray-popover.{scope} > contents {{
+    padding: 12px;
+}}
+
+.{scope} .idock-tray-root {{
+    color: {popover_fg};
+    background: transparent;
+}}
+
+.{scope} .idock-tray-title {{
+    font-size: 13px;
+    font-weight: 700;
+    color: {popover_fg};
+}}
+
+.{scope} .idock-tray-clock {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {disabled_fg};
+}}
+
+.{scope} .idock-tray-badge {{
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: {action_bg};
+    border: 1px solid {popover_border};
+    color: {popover_fg};
+}}
+
+.{scope} .idock-stack-card {{
+    background-color: {drawer_search_bg};
+    border: 1px solid {popover_border};
+    border-radius: 12px;
+    padding: 8px 10px;
+}}
+
+.{scope} .idock-stack-label {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {disabled_fg};
+}}
+
+.{scope} .idock-stack-value {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {popover_fg};
+}}
+
+.{scope} .idock-stack-detail {{
+    font-size: 11px;
+    color: {disabled_fg};
+}}
+
+.{scope} progressbar.idock-stack-bar trough {{
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: {divider};
+    border: none;
+}}
+
+.{scope} progressbar.idock-stack-bar progress {{
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: {action_fg};
+    border: none;
+}}
+
+.{scope} button.idock-tray-meta-toggle {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 2px 4px;
+    min-height: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: {disabled_fg};
+}}
+
+.{scope} button.idock-tray-meta-toggle:hover {{
+    color: {popover_fg};
+}}
+
+.{scope} .idock-tray-sep {{
+    background-color: {divider};
+    min-height: 1px;
+    margin: 2px 0;
+}}
+
+.{scope} .idock-tray-section-label {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {disabled_fg};
+}}
+
+.{scope} .idock-tray-count {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {disabled_fg};
+}}
+
+.{scope} scrolledwindow.idock-tray-scroll,
+.{scope} scrolledwindow.idock-tray-scroll > viewport {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}}
+
+.{scope} button.idock-tray-row {{
+    background-color: {drawer_search_bg};
+    background-image: none;
+    border: 1px solid {popover_border};
+    border-radius: 11px;
+    box-shadow: none;
+    outline: none;
+    padding: 7px 10px;
+    min-height: {menu_min_height}px;
+    color: {popover_fg};
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
+}}
+
+.{scope} button.idock-tray-row:hover {{
+    background-color: {drawer_search_bg};
+    background-image: none;
+    border-color: {popover_border};
+    box-shadow: none;
+    outline: none;
+    transform: translateY(-1px) scale(1.015);
+}}
+
+.{scope} .idock-tray-row-label {{
+    font-size: 12px;
+    color: {popover_fg};
+}}
+
+.{scope} .idock-tray-chevron {{
+    font-size: 14px;
+    color: {disabled_fg};
+}}
+
+.{scope} .idock-tray-empty {{
+    font-size: 11px;
+    color: {disabled_fg};
+    padding: 8px 4px;
+}}
+
+.{scope} button.idock-tray-btn.has-attention {{
+    border-color: {dot_urgent};
+}}
 {launch_bounce_css}
 {interaction_css}
 "#,
@@ -1141,9 +1296,10 @@ mod tests {
     fn fits_iphone_7_portrait_375px_and_caps_many_icons() {
         let cfg = Config::default();
         let action_count = i32::from(cfg.show_app_drawer)
+            + i32::from(cfg.show_tray_button)
             + i32::from(cfg.show_back_button)
             + i32::from(cfg.show_close_button);
-        assert_eq!(action_count, 3);
+        assert_eq!(action_count, 4);
         let layout = compute_layout(&cfg, Some(375), 4);
         assert!(layout.is_compact);
         assert!(

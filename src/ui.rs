@@ -3,7 +3,11 @@ use crate::config::{ButtonAction, Config, LayerMode, MonitorSelection, ThemeMode
 use crate::desktop::{self, DesktopEntry, ResolvedApp};
 use crate::drawer::AppDrawer;
 use crate::niri::{self, IpcMessage, NiriWindow, WindowTracker};
+use crate::stats_ipc::{self, IpcRequest, IpcResponse};
 use crate::style::{self, EffectiveLayout};
+use crate::system_stats::StatsCollector;
+use crate::tray::TrayManager;
+use crate::tray_popup::TrayPopup;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -34,6 +38,8 @@ struct SharedContext {
     desktop_entries: HashMap<String, DesktopEntry>,
     tracker: WindowTracker,
     ipc_connected: bool,
+    stats_collector: Rc<RefCell<StatsCollector>>,
+    tray_manager: TrayManager,
     next_scope_id: usize,
     instances: HashMap<usize, Rc<DockInstance>>,
 }
@@ -41,6 +47,7 @@ struct SharedContext {
 struct DockInstance {
     window: ApplicationWindow,
     app_drawer: AppDrawer,
+    tray_popup: TrayPopup,
     state: Rc<RefCell<DockState>>,
     widgets: Rc<DockWidgets>,
     auto_hide: Rc<AutoHideController>,
@@ -49,6 +56,7 @@ struct DockInstance {
 impl DockInstance {
     fn close(&self) {
         self.app_drawer.close();
+        self.tray_popup.close();
         if let Some(display) = gdk::Display::default() {
             gtk4::style_context_remove_provider_for_display(&display, &self.widgets.css_provider);
         }
@@ -248,6 +256,7 @@ struct DockWidgets {
     apps_scroll: ScrolledWindow,
     actions_box: GtkBox,
     drawer_icon: Option<DrawingArea>,
+    tray_icon: Option<DrawingArea>,
     back_button: Option<Button>,
     back_icon: Option<DrawingArea>,
     close_button: Option<Button>,
@@ -692,6 +701,49 @@ pub fn build_ui(
         );
     }
 
+    let stats_collector = Rc::new(RefCell::new(StatsCollector::new(&base_config_path)));
+    let tray_manager = TrayManager::default();
+    if config.enable_system_tray {
+        tray_manager.start();
+    }
+    if config.stats_enabled {
+        let (stats_tx, stats_rx) = async_channel::unbounded::<stats_ipc::PendingIpcRequest>();
+        stats_ipc::spawn_server(stats_tx);
+        let collector_ipc = Rc::clone(&stats_collector);
+        glib::spawn_future_local(async move {
+            while let Ok(pending) = stats_rx.recv().await {
+                let vars = collector_ipc.borrow_mut().collect();
+                let resp = match pending.request {
+                    IpcRequest::State => match serde_json::to_value(&vars) {
+                        Ok(val) => IpcResponse {
+                            ok: true,
+                            value: Some(val),
+                            error: None,
+                        },
+                        Err(err) => IpcResponse {
+                            ok: false,
+                            value: None,
+                            error: Some(format!("failed to serialize state: {err}")),
+                        },
+                    },
+                    IpcRequest::Get { ref var } => match vars.get_value(var) {
+                        Ok(val) => IpcResponse {
+                            ok: true,
+                            value: Some(val),
+                            error: None,
+                        },
+                        Err(err) => IpcResponse {
+                            ok: false,
+                            value: None,
+                            error: Some(err),
+                        },
+                    },
+                };
+                let _ = pending.reply.send(resp);
+            }
+        });
+    }
+
     let entries = desktop::scan_desktop_entries(&desktop::xdg_application_dirs());
     let shared = Rc::new(RefCell::new(SharedContext {
         app: app.clone(),
@@ -700,6 +752,8 @@ pub fn build_ui(
         desktop_entries: entries,
         tracker: WindowTracker::default(),
         ipc_connected: false,
+        stats_collector,
+        tray_manager,
         next_scope_id: 0,
         instances: HashMap::new(),
     }));
@@ -959,6 +1013,10 @@ fn reconcile_monitors(shared: &Rc<RefCell<SharedContext>>) {
             }
         };
 
+        let (stats_collector, tray_manager) = {
+            let ctx = shared.borrow();
+            (Rc::clone(&ctx.stats_collector), ctx.tray_manager.clone())
+        };
         let inst = spawn_dock_instance(
             &app,
             inst_config,
@@ -968,6 +1026,8 @@ fn reconcile_monitors(shared: &Rc<RefCell<SharedContext>>) {
             entries.clone(),
             tracker.clone(),
             ipc_connected,
+            stats_collector,
+            tray_manager,
         );
         shared.borrow_mut().instances.insert(key, inst);
     }
@@ -983,6 +1043,8 @@ fn spawn_dock_instance(
     entries: HashMap<String, DesktopEntry>,
     tracker: WindowTracker,
     ipc_connected: bool,
+    stats_collector: Rc<RefCell<StatsCollector>>,
+    tray_manager: TrayManager,
 ) -> Rc<DockInstance> {
     let pinned_apps = desktop::resolve_pinned_apps(&config.pinned, &entries);
     let initial_width = resolve_available_width(&config, target_monitor.as_ref());
@@ -1138,8 +1200,11 @@ fn spawn_dock_instance(
     apps_scroll.set_visible(!pinned_apps.is_empty());
     pill.append(&apps_scroll);
 
-    // Right: App Drawer, Back, and Close Active Window action buttons
-    let has_actions = config.show_app_drawer || config.show_back_button || config.show_close_button;
+    // Right: App Drawer, System & Tray, Back, and Close Active Window action buttons
+    let has_actions = config.show_app_drawer
+        || config.show_tray_button
+        || config.show_back_button
+        || config.show_close_button;
     if has_actions && (!pinned_apps.is_empty() || config.show_unpinned_running) {
         pill.append(&create_separator());
     }
@@ -1150,6 +1215,7 @@ fn spawn_dock_instance(
 
     let icon_draw_size = initial_layout.action_icon_size;
     let app_drawer = AppDrawer::default();
+    let tray_popup = TrayPopup::default();
 
     let drawer_icon = if config.show_app_drawer {
         let btn = Button::new();
@@ -1199,6 +1265,74 @@ fn spawn_dock_instance(
     } else {
         None
     };
+
+    let tray_icon =
+        if config.show_tray_button && (config.stats_enabled || config.enable_system_tray) {
+            let btn = Button::new();
+            btn.add_css_class("idock-action-btn");
+            btn.add_css_class("idock-tray-btn");
+            btn.add_css_class("circular");
+            btn.set_halign(Align::Center);
+            btn.set_valign(Align::Center);
+            btn.set_focusable(false);
+            let icon = create_vector_icon(icon_draw_size, draw_tray_icon);
+            btn.set_child(Some(&icon));
+            set_tooltip_enabled(
+                &btn,
+                Some("System & Tray"),
+                config.show_tooltips && !config.touch_mode,
+            );
+
+            let btn_att = btn.downgrade();
+            let mgr_att = tray_manager.clone();
+            let update_attention = move || {
+                if let Some(b) = btn_att.upgrade() {
+                    if mgr_att.has_attention() {
+                        b.add_css_class("has-attention");
+                    } else {
+                        b.remove_css_class("has-attention");
+                    }
+                }
+            };
+            update_attention();
+            tray_manager.add_listener(update_attention);
+
+            let popup_ref = tray_popup.clone();
+            let state_ref = Rc::clone(&state);
+            let hide_ref = Rc::clone(&auto_hide);
+            let collector_ref = Rc::clone(&stats_collector);
+            let mgr_ref = tray_manager.clone();
+            let btn_weak = btn.downgrade();
+            btn.connect_clicked(move |_| {
+                let Some(anchor) = btn_weak.upgrade() else {
+                    return;
+                };
+                let (cfg, scope, avail) = {
+                    let st = state_ref.borrow();
+                    (
+                        st.config.clone(),
+                        st.scope_class.clone(),
+                        resolve_available_width(&st.config, st.target_monitor.as_ref()),
+                    )
+                };
+                let hide_open = Rc::clone(&hide_ref);
+                let hide_close = Rc::clone(&hide_ref);
+                popup_ref.toggle(
+                    &anchor,
+                    &cfg,
+                    &scope,
+                    avail,
+                    Rc::clone(&collector_ref),
+                    mgr_ref.clone(),
+                    move || hide_open.popover_opened(),
+                    move || hide_close.popover_closed(),
+                );
+            });
+            actions_box.append(&btn);
+            Some(icon)
+        } else {
+            None
+        };
 
     let (back_button, back_icon) = if config.show_back_button {
         let btn = Button::new();
@@ -1359,6 +1493,7 @@ fn spawn_dock_instance(
         apps_scroll,
         actions_box,
         drawer_icon,
+        tray_icon,
         back_button,
         back_icon,
         close_button,
@@ -1373,6 +1508,7 @@ fn spawn_dock_instance(
     Rc::new(DockInstance {
         window,
         app_drawer,
+        tray_popup,
         state,
         widgets,
         auto_hide,
@@ -1447,6 +1583,10 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
         slot.icon.set_size(new_layout.icon_size);
     }
     if let Some(ref icon) = widgets.drawer_icon {
+        icon.set_content_width(new_layout.action_icon_size);
+        icon.set_content_height(new_layout.action_icon_size);
+    }
+    if let Some(ref icon) = widgets.tray_icon {
         icon.set_content_width(new_layout.action_icon_size);
         icon.set_content_height(new_layout.action_icon_size);
     }
@@ -2525,6 +2665,43 @@ pub(crate) fn draw_close_icon(
     cr.line_to(w * 0.72, h * 0.72);
     cr.move_to(w * 0.72, h * 0.28);
     cr.line_to(w * 0.28, h * 0.72);
+    let _ = cr.stroke();
+}
+
+fn draw_tray_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let stroke = (w.min(h) * 0.095).clamp(1.5, 2.4);
+
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_width(stroke);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+
+    // Top diamond (front card of macOS stack)
+    cr.move_to(w * 0.50, h * 0.20);
+    cr.line_to(w * 0.80, h * 0.36);
+    cr.line_to(w * 0.50, h * 0.52);
+    cr.line_to(w * 0.20, h * 0.36);
+    cr.close_path();
+    let _ = cr.stroke();
+
+    // Middle stacked layer chevron
+    cr.move_to(w * 0.20, h * 0.52);
+    cr.line_to(w * 0.50, h * 0.68);
+    cr.line_to(w * 0.80, h * 0.52);
+    let _ = cr.stroke();
+
+    // Bottom stacked layer chevron
+    cr.move_to(w * 0.20, h * 0.68);
+    cr.line_to(w * 0.50, h * 0.84);
+    cr.line_to(w * 0.80, h * 0.68);
     let _ = cr.stroke();
 }
 

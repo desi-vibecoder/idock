@@ -22,10 +22,22 @@ You can find config for above setup [here](examples/config-iphone-7.toml)
 - **Multi-monitor (`dependent` & `independent`)** — pin `idock` to one display (`monitor = "eDP-1"`), several (`monitors = ["eDP-1", "HDMI-A-1"]`), or all (`monitor = "all"` / `--all-monitors`) with hotplug support inside a single process and shared niri IPC stream. Choose `dependent` (mirrored config, per-monitor auto-hide) or `independent` (per-monitor `[[monitor_configs]]` overrides or standalone TOML files).
 - **Configurable icon size, icon pack & background color** — tune `icon_size` (`20..=128`), `icon_theme` (or `--icon-theme`; auto-detects from GTK4, GTK3, KDE `kdeglobals`, or `gsettings` when unset, checking icon packs before absolute `.desktop` icon paths), `bg_color` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)`), and `opacity` in `config.toml` or via CLI flags. When `theme = "auto"`, text/icon/dot contrast adapts automatically to your `bg_color` luminance.
 - **Left: pinned application icons** — resolved directly from XDG `.desktop` files (including Flatpak exports), with crisp icon-theme lookup, running indicator dots, elongated focused pill, urgent highlight, window cycling on tap/click, and right-click / long-press popover menus (*Focus / Switch Windows*, *New Window*, *Close*).
-- **Right: App Drawer, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
+- **Right: App Drawer, System & Tray, Back & Close Active Window buttons** — circular frosted controls rendered with razor-sharp HiDPI Cairo vectors (no extra icon theme required). Never steals keyboard focus (`keyboard_interactivity = None`), so actions always target the active window.
   - **App Drawer (`⠿`, toggle with `show_app_drawer = true`)** — opens a full-display `Top`-layer app launcher (covering top bar struts while letting **Squeekboard** render on top) listing all visible installed `.desktop` applications with live search, kinetic touch scrolling, and Enter-to-launch; dismiss with `×`, `Escape`, or tapping empty space. Tapping search switches to `Exclusive` keyboard mode and signals Squeekboard via `text-input-v3` and `sm.puri.OSK0` D-Bus.
+  - **System & Tray stack (`show_tray_button = true`)** — opens a macOS-stack-style frosted popover showing live system stats (`idock_cpu`, `idock_ram`, `idock_disk`, `idock_battery`, `idock_temps`, `idock_net`, `idock_time`, plus collapsible `idock_config_dir` / `idock_cmd` / `idock_executable`) and background running apps via the **StatusNotifierItem (SNI)** D-Bus tray (`org.kde.StatusNotifierWatcher` + `com.canonical.dbusmenu`). Polls live stats on demand only while the popup is open (or queried via CLI).
   - **Back (`‹`) & Close (`×`)** — configurable tap and press-and-hold actions in `config.toml` (`back_action`, `back_hold_action`, `close_action`, `close_hold_action`, plus matching `*_command` arrays). Defaults: Back focuses the previous window (`back_hold_action = "none"`); Close closes the active window on tap and runs `systemctl suspend` on hold.
+- **Eww-style Magic Variables (zero extra dependencies)** — exposes all 10 lowercase variables (`idock_cpu`, `idock_ram`, `idock_disk`, `idock_battery`, `idock_temps`, `idock_net`, `idock_time`, `idock_config_dir`, `idock_cmd`, `idock_executable`) directly from `/proc`, `/sys`, and GIO filesystem info, accessible via `idock state [--json]` and `idock get <variable>` (queries the running daemon over `$XDG_RUNTIME_DIR/idock.sock` with one-shot fallback).
 - **Native niri IPC** — connects directly to `$NIRI_SOCKET` using JSON-lines over `EventStream` with automatic reconnection and forward compatibility across niri versions.
+
+## Magic Variables & System Tray
+
+```bash
+idock state            # Eww-style `name: value` dump of all 10 variables
+idock state --json     # Single JSON object containing all 10 variables
+idock get idock_cpu    # JSON value for one variable (e.g. idock_battery, idock_ram, idock_time)
+```
+
+All 10 variables mirror Eww's schema in lowercase: `idock_temps`, `idock_ram`, `idock_disk`, `idock_battery` (with `energy_*` → `charge_*` → `capacity` fallbacks, `total_avg`, and `plugged` — no missing-`uWh` warning spam on ARM), `idock_cpu`, `idock_net`, `idock_time`, `idock_config_dir`, `idock_cmd`, and `idock_executable`.
 
 ## Dependencies
 
