@@ -14,8 +14,8 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea,
     EventControllerLegacy, EventControllerMotion, GestureClick, GestureDrag, GestureLongPress,
-    Image, Label, Orientation, PolicyType, Popover, PositionType, PropagationPhase, Revealer,
-    RevealerTransitionType, ScrolledWindow, Settings,
+    Image, Label, Orientation, Overflow, PolicyType, Popover, PositionType, PropagationPhase,
+    Revealer, RevealerTransitionType, ScrolledWindow, Settings,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -1684,14 +1684,30 @@ fn create_app_slot(
     container.set_valign(Align::End);
 
     let icon = load_app_icon_for_theme(resolved, icon_size, config.icon_theme.as_deref());
-    icon.widget().add_css_class("idock-app-icon");
+    let icon_clip = GtkBox::new(Orientation::Horizontal, 0);
+    icon_clip.add_css_class("idock-app-icon-clip");
+    icon_clip.set_overflow(Overflow::Hidden);
+    icon_clip.set_halign(Align::Center);
+    icon_clip.set_valign(Align::Center);
+    icon_clip.set_hexpand(true);
+    icon_clip.set_vexpand(true);
+    icon.widget().set_halign(Align::Center);
+    icon.widget().set_valign(Align::Center);
+    icon_clip.append(icon.widget());
+
+    let icon_orb = GtkBox::new(Orientation::Horizontal, 0);
+    icon_orb.add_css_class("idock-app-icon");
+    icon_orb.set_halign(Align::Center);
+    icon_orb.set_valign(Align::Center);
+    icon_orb.append(&icon_clip);
+
     let button = Button::new();
     button.add_css_class("idock-app-btn");
     button.add_css_class("circular");
     button.set_halign(Align::Center);
     button.set_valign(Align::Center);
     button.set_focusable(false);
-    button.set_child(Some(icon.widget()));
+    button.set_child(Some(&icon_orb));
     set_tooltip_enabled(
         &button,
         Some(&resolved.name),
@@ -2708,27 +2724,22 @@ fn draw_tray_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, hei
 fn draw_fallback_app_icon(_area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
     let w = width as f64;
     let h = height as f64;
-    let pad = w * 0.08;
-    let rw = w - pad * 2.0;
-    let rh = h - pad * 2.0;
-    let r = rw * 0.24;
-
-    rounded_rect(cr, pad, pad, rw, rh, r);
-    cr.set_source_rgba(0.39, 0.45, 0.55, 0.42);
-    let _ = cr.fill_preserve();
-    cr.set_source_rgba(0.90, 0.93, 0.98, 0.48);
-    cr.set_line_width(1.2);
-    let _ = cr.stroke();
-
-    // Single minimal emblem so missing app icons cannot be mistaken for the App Drawer grid.
+    let side = w.min(h);
     let cx = w / 2.0;
     let cy = h / 2.0;
-    let outer_r = rw.min(rh) * 0.24;
+    let bg_r = side * 0.44;
+
+    cr.arc(cx, cy, bg_r, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.39, 0.45, 0.55, 0.34);
+    let _ = cr.fill();
+
+    // Single minimal emblem so missing app icons cannot be mistaken for the App Drawer grid.
+    let outer_r = side * 0.22;
     cr.arc(cx, cy, outer_r, 0.0, 2.0 * PI);
     cr.set_source_rgba(0.96, 0.97, 1.0, 0.28);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(0.96, 0.97, 1.0, 0.88);
-    cr.set_line_width((rw.min(rh) * 0.05).clamp(1.2, 2.2));
+    cr.set_line_width((side * 0.048).clamp(1.2, 2.2));
     let _ = cr.stroke();
 }
 

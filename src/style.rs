@@ -25,7 +25,8 @@ pub struct EffectiveLayout {
 
 impl EffectiveLayout {
     pub fn app_btn_outer(&self) -> i32 {
-        self.app_btn_content + self.btn_padding * 2
+        // padding (L+R) + 1px circular glass orb border (L+R)
+        self.app_btn_content + self.btn_padding * 2 + 2
     }
 
     pub fn action_btn_outer(&self) -> i32 {
@@ -100,7 +101,7 @@ pub fn compute_layout(
     let mut padding_y = config.padding_y;
     let mut item_spacing = config.item_spacing;
     let mut outer_padding_x = config.outer_padding_x;
-    let mut btn_padding = if icon_size <= 36 { 3 } else { 4 };
+    let mut btn_padding = if icon_size <= 36 { 2 } else { 3 };
     let mut sep_margin_x = if icon_size <= 36 { 3 } else { 4 };
     let mut touch_target = if config.touch_mode {
         config.touch_min_target
@@ -142,7 +143,7 @@ pub fn compute_layout(
         let handle_height = (config.auto_hide_trigger_height / 2).clamp(4, 6);
 
         let dot_extra = if config.show_running_dots { 8 } else { 0 };
-        let app_btn_outer = app_btn_content + btn_padding * 2;
+        let app_btn_outer = app_btn_content + btn_padding * 2 + 2;
         EffectiveLayout {
             icon_size,
             padding_x,
@@ -320,9 +321,6 @@ pub fn generate_css(
     let actions_margin_left = if layout.is_compact { 0 } else { 2 };
     let actions_margin_bottom = if layout.is_compact { 4 } else { 6 };
 
-    let action_radius = layout.action_btn_outer() / 2;
-    let app_btn_radius = layout.app_btn_outer() / 2;
-    let drawer_close_radius = 23; // (44px min-size + 2 * 1px border) / 2
     let bounce_high = if layout.is_compact { 7 } else { 10 };
     let bounce_low = if layout.is_compact { 3 } else { 5 };
     let bounce_room = bounce_high + 2;
@@ -819,14 +817,39 @@ window.idock-window.{scope} revealer,
     background-image: none;
     background-clip: padding-box;
     border: none;
-    border-radius: {app_btn_radius}px;
+    border-radius: 999px;
     box-shadow: none;
     outline: none;
-    padding: {btn_pad}px;
+    padding: 0;
     margin: 0;
+    min-width: 0;
+    min-height: 0;
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
+}}
+
+.{scope} .idock-app-icon {{
     min-width: {btn_min}px;
     min-height: {btn_min}px;
-    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
+    padding: {btn_pad}px;
+    border-radius: 999px;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
+}}
+
+.{scope} .idock-app-icon-clip {{
+    border-radius: 999px;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    background-image: none;
 }}
 
 .{scope} .idock-dot {{
@@ -874,7 +897,7 @@ window.idock-window.{scope} revealer,
     min-height: {btn_size}px;
     padding: 0;
     margin: 0;
-    border-radius: {action_radius}px;
+    border-radius: 999px;
     background-color: transparent;
     background-image: {orb_gradient};
     background-clip: padding-box;
@@ -976,6 +999,15 @@ popover.idock-popover.{scope} button.idock-menu-item.destructive:active {{
     box-shadow: {glass_shadow};
 }}
 
+popover.idock-popover.{scope} button.idock-menu-item:disabled {{
+    opacity: 0.52;
+}}
+
+.{scope} .idock-menu-toggle {{
+    font-size: 12px;
+    color: {popover_fg};
+}}
+
 tooltip,
 tooltip.background {{
     background-color: {popover_bg};
@@ -1046,7 +1078,7 @@ window.idock-drawer-window.csd.{scope} {{
     min-height: 44px;
     padding: 0;
     margin: 0;
-    border-radius: {drawer_close_radius}px;
+    border-radius: 999px;
     background-color: {card_bg};
     background-image: {glass_gradient};
     background-clip: padding-box;
@@ -1270,6 +1302,72 @@ popover.idock-tray-popover.{scope} > contents {{
     transform: translateY(-1px) scale(1.015);
 }}
 
+.{scope} .idock-drawer-icon-orb {{
+    padding: 6px;
+    border-radius: 999px;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
+}}
+
+.{scope} .idock-tray-icon-orb {{
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px;
+    border-radius: 999px;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
+}}
+
+.{scope} button.idock-tray-back-btn {{
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    color: {popover_fg};
+    font-size: 16px;
+    font-weight: 600;
+    box-shadow: {orb_shadow};
+    outline: none;
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
+}}
+
+.{scope} button.idock-tray-back-btn:hover {{
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
+    transform: scale(1.06);
+}}
+
 .{scope} .idock-tray-row-label {{
     font-size: 12px;
     color: {popover_fg};
@@ -1324,7 +1422,6 @@ popover.idock-tray-popover.{scope} > contents {{
         bounce_room = bounce_room,
         btn_pad = layout.btn_padding,
         btn_min = layout.app_btn_content,
-        app_btn_radius = app_btn_radius,
         dur = dur,
         dot_running = palette.dot_running,
         dot_focused = palette.dot_focused,
@@ -1334,7 +1431,6 @@ popover.idock-tray-popover.{scope} > contents {{
         actions_ml = actions_margin_left,
         actions_mb = actions_margin_bottom,
         btn_size = layout.action_btn_size,
-        action_radius = action_radius,
         action_fg = palette.action_fg,
         action_shadow = palette.action_shadow,
         destructive_gradient = palette.destructive_gradient,
@@ -1354,7 +1450,6 @@ popover.idock-tray-popover.{scope} > contents {{
         popover_fg = palette.popover_fg,
         card_bg = palette.card_bg,
         item_hover = palette.item_hover,
-        drawer_close_radius = drawer_close_radius,
         launch_bounce_css = launch_bounce_css,
         interaction_css = interaction_css,
     )
@@ -1440,8 +1535,11 @@ mod tests {
         assert_eq!(layout.app_btn_outer(), 60);
         assert_eq!(layout.action_btn_outer(), 50);
         let css = generate_css(&cfg, true, &layout, "idock-mon-0");
-        assert!(css.contains("border-radius: 30px;"));
-        assert!(css.contains("border-radius: 25px;"));
+        assert!(css.contains("border-radius: 999px;"));
+        assert!(css.contains(".idock-mon-0 .idock-app-icon"));
+        assert!(css.contains(".idock-mon-0 .idock-drawer-icon-orb"));
+        assert!(css.contains(".idock-mon-0 .idock-tray-icon-orb"));
+        assert!(css.contains(".idock-mon-0 button.idock-tray-back-btn"));
         assert!(css.contains("transform: translateY(-4px) scale(1.12);"));
         assert!(css.contains("transform: translateY(-2px) scale(1.07);"));
         assert!(!css.contains("button.idock-close-btn:hover"));

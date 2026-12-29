@@ -8,8 +8,8 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     pango, Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerFocus,
-    EventControllerKey, FlowBox, GestureClick, InputPurpose, Label, Orientation, PolicyType,
-    PropagationPhase, ScrolledWindow, SearchEntry, SelectionMode,
+    EventControllerKey, FlowBox, GestureClick, InputPurpose, Label, Orientation, Overflow,
+    PolicyType, PropagationPhase, ScrolledWindow, SearchEntry, SelectionMode,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -380,7 +380,23 @@ where
     let icon = ui::load_app_icon_for_theme(app, icon_size, icon_theme_override);
     let icon_widget = icon.widget();
     icon_widget.set_halign(Align::Center);
-    vbox.append(icon_widget);
+    icon_widget.set_valign(Align::Center);
+
+    let icon_clip = GtkBox::new(Orientation::Horizontal, 0);
+    icon_clip.add_css_class("idock-app-icon-clip");
+    icon_clip.set_overflow(Overflow::Hidden);
+    icon_clip.set_halign(Align::Center);
+    icon_clip.set_valign(Align::Center);
+    icon_clip.set_hexpand(true);
+    icon_clip.set_vexpand(true);
+    icon_clip.append(icon_widget);
+
+    let icon_orb = GtkBox::new(Orientation::Horizontal, 0);
+    icon_orb.add_css_class("idock-drawer-icon-orb");
+    icon_orb.set_halign(Align::Center);
+    icon_orb.set_valign(Align::Center);
+    icon_orb.append(&icon_clip);
+    vbox.append(&icon_orb);
 
     let label = Label::new(Some(&app.name));
     label.add_css_class("idock-drawer-label");

@@ -71,6 +71,16 @@ impl TrayItem {
         self.status.eq_ignore_ascii_case("NeedsAttention")
     }
 
+    pub fn has_menu(&self) -> bool {
+        self.menu_path
+            .as_deref()
+            .map(|p| {
+                let trimmed = p.trim();
+                !trimmed.is_empty() && trimmed != "/NO_DBUSMENU"
+            })
+            .unwrap_or(false)
+    }
+
     pub fn make_icon_image(&self, size: i32) -> Image {
         if let Some((w, h, ref rgba)) = self.icon_pixmap {
             if w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4 {
@@ -113,6 +123,10 @@ pub struct TrayMenuEntry {
     pub label: String,
     pub enabled: bool,
     pub is_separator: bool,
+    pub has_submenu: bool,
+    pub toggle_type: Option<String>,
+    pub toggle_state: i32,
+    pub icon_name: Option<String>,
 }
 
 #[derive(Default)]
@@ -198,7 +212,17 @@ impl TrayManager {
         self.call_item_void(item, "ContextMenu", Some(&(x, y).to_variant()));
     }
 
+    #[allow(dead_code)]
     pub fn fetch_menu<F>(&self, item: &TrayItem, on_done: F)
+    where
+        F: FnOnce(Vec<TrayMenuEntry>) + 'static,
+    {
+        self.fetch_menu_subtree(item, 0, on_done);
+    }
+
+    /// Calls `Event(opened)` and `AboutToShow` before `GetLayout` so apps like
+    /// `nm-applet` populate dynamic submenus (e.g. Available Networks) on demand.
+    pub fn fetch_menu_subtree<F>(&self, item: &TrayItem, parent_id: i32, on_done: F)
     where
         F: FnOnce(Vec<TrayMenuEntry>) + 'static,
     {
@@ -214,29 +238,68 @@ impl TrayManager {
             on_done(Vec::new());
             return;
         }
-        let props: Vec<&str> = vec!["label", "enabled", "visible", "type"];
-        let params = (0i32, 1i32, props).to_variant();
+
+        let bus_name = item.bus_name.clone();
+        self.send_menu_event(item, parent_id, "opened");
+
+        let conn_layout = conn.clone();
+        let bus_layout = bus_name.clone();
+        let path_layout = menu_path.clone();
+        let about_params = (parent_id,).to_variant();
         conn.call(
-            Some(item.bus_name.as_str()),
+            Some(bus_name.as_str()),
             &menu_path,
             DBUSMENU_INTERFACE,
-            "GetLayout",
-            Some(&params),
-            Some(glib::VariantTy::new("(u(ia{sv}av))").unwrap()),
+            "AboutToShow",
+            Some(&about_params),
+            Some(glib::VariantTy::new("(b)").unwrap()),
             gio::DBusCallFlags::NONE,
             1000,
             gio::Cancellable::NONE,
-            move |res| {
-                let entries = res
-                    .ok()
-                    .map(|v| parse_dbusmenu_layout(&v))
-                    .unwrap_or_default();
-                on_done(entries);
+            move |_| {
+                // Proceed to GetLayout even if AboutToShow is unsupported or timed out.
+                let props: Vec<&str> = vec![
+                    "label",
+                    "enabled",
+                    "visible",
+                    "type",
+                    "children-display",
+                    "toggle-type",
+                    "toggle-state",
+                    "icon-name",
+                ];
+                let params = (parent_id, 2i32, props).to_variant();
+                conn_layout.call(
+                    Some(bus_layout.as_str()),
+                    &path_layout,
+                    DBUSMENU_INTERFACE,
+                    "GetLayout",
+                    Some(&params),
+                    Some(glib::VariantTy::new("(u(ia{sv}av))").unwrap()),
+                    gio::DBusCallFlags::NONE,
+                    1500,
+                    gio::Cancellable::NONE,
+                    move |res| {
+                        let entries = res
+                            .ok()
+                            .map(|v| parse_dbusmenu_layout(&v))
+                            .unwrap_or_default();
+                        on_done(entries);
+                    },
+                );
             },
         );
     }
 
     pub fn activate_menu_item(&self, item: &TrayItem, menu_id: i32) {
+        self.send_menu_event(item, menu_id, "clicked");
+    }
+
+    pub fn close_menu_item(&self, item: &TrayItem, menu_id: i32) {
+        self.send_menu_event(item, menu_id, "closed");
+    }
+
+    fn send_menu_event(&self, item: &TrayItem, menu_id: i32, event_id: &str) {
         let (conn, menu_path) = {
             let inner = self.inner.borrow();
             (inner.conn.clone(), item.menu_path.clone())
@@ -245,7 +308,7 @@ impl TrayManager {
             return;
         };
         let data = "".to_variant();
-        let params = (menu_id, "clicked", data, 0u32).to_variant();
+        let params = (menu_id, event_id, data, 0u32).to_variant();
         conn.call(
             Some(item.bus_name.as_str()),
             &menu_path,
@@ -720,6 +783,22 @@ pub fn argb_to_rgba(argb: &[u8]) -> Vec<u8> {
     rgba
 }
 
+fn strip_mnemonic(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '_' {
+            if chars.peek() == Some(&'_') {
+                out.push('_');
+                chars.next();
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn parse_dbusmenu_layout(reply: &glib::Variant) -> Vec<TrayMenuEntry> {
     let mut out = Vec::new();
     if reply.n_children() < 2 {
@@ -741,6 +820,10 @@ fn parse_dbusmenu_layout(reply: &glib::Variant) -> Vec<TrayMenuEntry> {
         let mut enabled = true;
         let mut visible = true;
         let mut is_separator = false;
+        let mut has_submenu = node.n_children() >= 3 && node.child_value(2).n_children() > 0;
+        let mut toggle_type: Option<String> = None;
+        let mut toggle_state: i32 = -1;
+        let mut icon_name: Option<String> = None;
 
         for p in 0..props.n_children() {
             let entry = props.child_value(p);
@@ -750,10 +833,30 @@ fn parse_dbusmenu_layout(reply: &glib::Variant) -> Vec<TrayMenuEntry> {
             };
             let v = entry.child_value(1).child_value(0);
             match k {
-                "label" => label = v.str().unwrap_or("").replace('_', ""),
+                "label" => label = strip_mnemonic(v.str().unwrap_or("")),
                 "enabled" => enabled = v.get::<bool>().unwrap_or(true),
                 "visible" => visible = v.get::<bool>().unwrap_or(true),
                 "type" => is_separator = v.str() == Some("separator"),
+                "children-display" => {
+                    if v.str() == Some("submenu") {
+                        has_submenu = true;
+                    }
+                }
+                "toggle-type" => {
+                    toggle_type = v
+                        .str()
+                        .map(str::trim)
+                        .filter(|s| matches!(*s, "checkmark" | "radio"))
+                        .map(str::to_string);
+                }
+                "toggle-state" => toggle_state = v.get::<i32>().unwrap_or(-1),
+                "icon-name" => {
+                    icon_name = v
+                        .str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
                 _ => {}
             }
         }
@@ -768,6 +871,10 @@ fn parse_dbusmenu_layout(reply: &glib::Variant) -> Vec<TrayMenuEntry> {
             label,
             enabled,
             is_separator,
+            has_submenu,
+            toggle_type,
+            toggle_state,
+            icon_name,
         });
     }
     out
@@ -806,5 +913,86 @@ mod tests {
             argb_to_rgba(&argb),
             vec![0x12, 0x34, 0x56, 0xFF, 0xAA, 0xBB, 0xCC, 0x80]
         );
+    }
+
+    #[test]
+    fn strips_mnemonic_preserving_escaped_underscores() {
+        assert_eq!(strip_mnemonic("_Available Networks"), "Available Networks");
+        assert_eq!(strip_mnemonic("Home__5G"), "Home_5G");
+        assert_eq!(strip_mnemonic("_My__WiFi"), "My_WiFi");
+    }
+
+    #[test]
+    fn parses_dbusmenu_submenus_toggles_and_icons() {
+        let sub_props: Vec<(&str, glib::Variant)> = vec![
+            ("label", "_Available __Networks".to_variant()),
+            ("children-display", "submenu".to_variant()),
+            ("enabled", true.to_variant()),
+            ("visible", true.to_variant()),
+        ];
+        let sub_node = (10i32, sub_props, Vec::<glib::Variant>::new()).to_variant();
+
+        let toggle_props: Vec<(&str, glib::Variant)> = vec![
+            ("label", "Enable Wi-Fi".to_variant()),
+            ("toggle-type", "checkmark".to_variant()),
+            ("toggle-state", 1i32.to_variant()),
+            ("icon-name", "network-wireless".to_variant()),
+        ];
+        let toggle_node = (11i32, toggle_props, Vec::<glib::Variant>::new()).to_variant();
+
+        let hidden_props: Vec<(&str, glib::Variant)> = vec![
+            ("label", "Hidden".to_variant()),
+            ("visible", false.to_variant()),
+        ];
+        let hidden_node = (12i32, hidden_props, Vec::<glib::Variant>::new()).to_variant();
+
+        let sep_props: Vec<(&str, glib::Variant)> = vec![("type", "separator".to_variant())];
+        let sep_node = (13i32, sep_props, Vec::<glib::Variant>::new()).to_variant();
+
+        let root_node = (
+            0i32,
+            Vec::<(&str, glib::Variant)>::new(),
+            vec![sub_node, toggle_node, hidden_node, sep_node],
+        );
+        let reply = (1u32, root_node).to_variant();
+
+        let entries = parse_dbusmenu_layout(&reply);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].id, 10);
+        assert_eq!(entries[0].label, "Available _Networks");
+        assert!(entries[0].has_submenu);
+        assert_eq!(entries[1].id, 11);
+        assert_eq!(entries[1].toggle_type.as_deref(), Some("checkmark"));
+        assert_eq!(entries[1].toggle_state, 1);
+        assert_eq!(entries[1].icon_name.as_deref(), Some("network-wireless"));
+        assert!(!entries[1].has_submenu);
+        assert!(entries[2].is_separator);
+    }
+
+    #[test]
+    fn tray_item_has_menu_ignores_empty_and_sentinel() {
+        let base = TrayItem {
+            bus_name: ":1.1".into(),
+            object_path: "/StatusNotifierItem".into(),
+            id: "nm-applet".into(),
+            title: "Network".into(),
+            status: "Active".into(),
+            icon_name: None,
+            icon_pixmap: None,
+            tooltip: None,
+            menu_path: Some("/org/ayatana/NotificationItem/nm_applet/Menu".into()),
+            item_is_menu: false,
+        };
+        assert!(base.has_menu());
+        let no_menu = TrayItem {
+            menu_path: Some("/NO_DBUSMENU".into()),
+            ..base.clone()
+        };
+        assert!(!no_menu.has_menu());
+        let empty_menu = TrayItem {
+            menu_path: Some("   ".into()),
+            ..base
+        };
+        assert!(!empty_menu.has_menu());
     }
 }

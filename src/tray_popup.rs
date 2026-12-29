@@ -1,11 +1,11 @@
 use crate::config::Config;
 use crate::system_stats::{self, MagicVars, StatsCollector};
-use crate::tray::{TrayItem, TrayManager};
+use crate::tray::{TrayItem, TrayManager, TrayMenuEntry};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    pango, Align, Box as GtkBox, Button, GestureClick, Label, Orientation, PolicyType, Popover,
-    PositionType, ProgressBar, ScrolledWindow, Separator,
+    pango, Align, Box as GtkBox, Button, GestureClick, Image, Label, Orientation, Overflow,
+    PolicyType, Popover, PositionType, ProgressBar, ScrolledWindow, Separator,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -47,6 +47,7 @@ impl TrayPopup {
 
         let is_compact = available_width.map(|w| w < 440).unwrap_or(false);
         let popover_width = if is_compact { 276 } else { 316 };
+        let menu_max_height = if is_compact { 240 } else { 300 };
 
         let popover = Popover::new();
         popover.add_css_class("idock-popover");
@@ -57,9 +58,11 @@ impl TrayPopup {
         popover.set_parent(anchor);
         popover.set_autohide(true);
 
+        let wrapper = GtkBox::new(Orientation::Vertical, 0);
+        wrapper.set_size_request(popover_width, -1);
+
         let root = GtkBox::new(Orientation::Vertical, 8);
         root.add_css_class("idock-tray-root");
-        root.set_size_request(popover_width, -1);
 
         // Header: title + live clock + battery/AC badge
         let header = GtkBox::new(Orientation::Horizontal, 8);
@@ -186,10 +189,75 @@ impl TrayPopup {
             None
         };
 
-        popover.set_child(Some(&root));
+        // In-place menu view (supports nested submenus such as nm-applet Available Networks
+        // without spawning clipped nested popovers on Wayland or small phone screens).
+        let menu_view = GtkBox::new(Orientation::Vertical, 8);
+        menu_view.add_css_class("idock-tray-root");
+        menu_view.set_visible(false);
+
+        let menu_header = GtkBox::new(Orientation::Horizontal, 8);
+        menu_header.add_css_class("idock-tray-header");
+
+        let back_btn = Button::with_label("‹");
+        back_btn.add_css_class("idock-tray-back-btn");
+        back_btn.add_css_class("circular");
+        back_btn.set_valign(Align::Center);
+        back_btn.set_focusable(false);
+        menu_header.append(&back_btn);
+
+        let menu_title = Label::new(None);
+        menu_title.add_css_class("idock-tray-title");
+        menu_title.set_halign(Align::Start);
+        menu_title.set_hexpand(true);
+        menu_title.set_ellipsize(pango::EllipsizeMode::End);
+        menu_header.append(&menu_title);
+        menu_view.append(&menu_header);
+
+        let menu_sep = Separator::new(Orientation::Horizontal);
+        menu_sep.add_css_class("idock-tray-sep");
+        menu_view.append(&menu_sep);
+
+        let menu_list = GtkBox::new(Orientation::Vertical, 3);
+        menu_list.add_css_class("idock-tray-apps-list");
+
+        let menu_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(menu_max_height)
+            .has_frame(false)
+            .child(&menu_list)
+            .build();
+        menu_scroll.add_css_class("idock-tray-scroll");
+        menu_view.append(&menu_scroll);
+
+        wrapper.append(&root);
+        wrapper.append(&menu_view);
+        popover.set_child(Some(&wrapper));
 
         let alive = Rc::new(Cell::new(true));
         let stats_interval_secs = (config.stats_interval_ms as f64 / 1000.0).max(0.25);
+
+        let nav = Rc::new(MenuNav {
+            home_view: root.downgrade(),
+            menu_view: menu_view.downgrade(),
+            menu_title: menu_title.downgrade(),
+            menu_list: menu_list.downgrade(),
+            popover: popover.downgrade(),
+            manager: tray_manager.clone(),
+            alive: Rc::clone(&alive),
+            request_gen: Cell::new(0),
+            active_item: RefCell::new(None),
+            stack: RefCell::new(Vec::new()),
+            is_primary_click: Cell::new(true),
+        });
+
+        let nav_back = Rc::downgrade(&nav);
+        back_btn.connect_clicked(move |_| {
+            if let Some(n) = nav_back.upgrade() {
+                n.go_back();
+            }
+        });
 
         if let Some(ref sw) = stats_widgets {
             let initial = stats_collector.borrow_mut().collect();
@@ -222,18 +290,18 @@ impl TrayPopup {
         });
 
         if let Some((tray_list, tray_count)) = tray_section {
-            let scope_owned = scope_class.to_string();
             let rebuild_tray = {
                 let tray_list = tray_list.clone();
                 let tray_count = tray_count.clone();
                 let mgr = tray_manager.clone();
                 let parent_pop = popover.downgrade();
+                let nav_weak = Rc::downgrade(&nav);
                 let alive_check = Rc::clone(&alive);
                 move || {
                     if !alive_check.get() {
                         return;
                     }
-                    populate_tray_list(&tray_list, &tray_count, &mgr, &parent_pop, &scope_owned);
+                    populate_tray_list(&tray_list, &tray_count, &mgr, &parent_pop, &nav_weak);
                 }
             };
             rebuild_tray();
@@ -242,8 +310,10 @@ impl TrayPopup {
 
         let slot = Rc::clone(&self.popover);
         let alive_close = Rc::clone(&alive);
+        let nav_close = Rc::clone(&nav);
         popover.connect_closed(move |p| {
             alive_close.set(false);
+            nav_close.close_all();
             if let Ok(mut guard) = slot.try_borrow_mut() {
                 guard.take();
             }
@@ -461,16 +531,233 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
         .set_text(&format!("idock_executable: {}", vars.idock_executable));
 }
 
+struct MenuNav {
+    home_view: glib::WeakRef<GtkBox>,
+    menu_view: glib::WeakRef<GtkBox>,
+    menu_title: glib::WeakRef<Label>,
+    menu_list: glib::WeakRef<GtkBox>,
+    popover: glib::WeakRef<Popover>,
+    manager: TrayManager,
+    alive: Rc<Cell<bool>>,
+    request_gen: Cell<u64>,
+    active_item: RefCell<Option<TrayItem>>,
+    stack: RefCell<Vec<(i32, String)>>,
+    is_primary_click: Cell<bool>,
+}
+
+impl MenuNav {
+    fn open_item(self: &Rc<Self>, item: &TrayItem, primary_click: bool) {
+        self.stack.borrow_mut().clear();
+        self.stack.borrow_mut().push((0, item.display_name()));
+        *self.active_item.borrow_mut() = Some(item.clone());
+        self.is_primary_click.set(primary_click);
+        if let Some(home) = self.home_view.upgrade() {
+            home.set_visible(false);
+        }
+        if let Some(menu) = self.menu_view.upgrade() {
+            menu.set_visible(true);
+        }
+        self.load_current_level();
+    }
+
+    fn go_back(self: &Rc<Self>) {
+        self.request_gen.set(self.request_gen.get().wrapping_add(1));
+        let popped = self.stack.borrow_mut().pop();
+        if let (Some((old_id, _)), Some(item)) = (popped, self.active_item.borrow().clone()) {
+            self.manager.close_menu_item(&item, old_id);
+        }
+        if self.stack.borrow().is_empty() {
+            *self.active_item.borrow_mut() = None;
+            if let Some(menu) = self.menu_view.upgrade() {
+                menu.set_visible(false);
+            }
+            if let Some(home) = self.home_view.upgrade() {
+                home.set_visible(true);
+            }
+        } else {
+            self.load_current_level();
+        }
+    }
+
+    fn close_all(&self) {
+        self.request_gen.set(self.request_gen.get().wrapping_add(1));
+        let item = self.active_item.borrow_mut().take();
+        let levels: Vec<i32> = self
+            .stack
+            .borrow_mut()
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(item) = item {
+            for id in levels.into_iter().rev() {
+                self.manager.close_menu_item(&item, id);
+            }
+        }
+    }
+
+    fn load_current_level(self: &Rc<Self>) {
+        let Some(item) = self.active_item.borrow().clone() else {
+            return;
+        };
+        let Some((parent_id, title)) = self.stack.borrow().last().cloned() else {
+            return;
+        };
+
+        let gen = self.request_gen.get().wrapping_add(1);
+        self.request_gen.set(gen);
+
+        if let Some(lbl) = self.menu_title.upgrade() {
+            lbl.set_text(&title);
+        }
+        if let Some(list) = self.menu_list.upgrade() {
+            clear_box(&list);
+            let loading = Label::new(Some("Loading…"));
+            loading.add_css_class("idock-tray-empty");
+            loading.set_halign(Align::Center);
+            list.append(&loading);
+        }
+
+        let nav_weak = Rc::downgrade(self);
+        let item_for_cb = item.clone();
+        self.manager
+            .fetch_menu_subtree(&item, parent_id, move |entries| {
+                let Some(nav) = nav_weak.upgrade() else {
+                    return;
+                };
+                if !nav.alive.get() || nav.request_gen.get() != gen {
+                    return;
+                }
+                if entries.is_empty() && parent_id == 0 {
+                    let primary = nav.is_primary_click.get();
+                    if let Some(p) = nav.popover.upgrade() {
+                        p.popdown();
+                    }
+                    if primary && !item_for_cb.item_is_menu {
+                        nav.manager.activate(&item_for_cb, 0, 0);
+                    } else {
+                        nav.manager.context_menu(&item_for_cb, 0, 0);
+                    }
+                    return;
+                }
+                nav.render_entries(&item_for_cb, entries, gen);
+            });
+    }
+
+    fn render_entries(self: &Rc<Self>, item: &TrayItem, entries: Vec<TrayMenuEntry>, gen: u64) {
+        let Some(list) = self.menu_list.upgrade() else {
+            return;
+        };
+        clear_box(&list);
+
+        if entries.is_empty() {
+            let empty = Label::new(Some("No items available"));
+            empty.add_css_class("idock-tray-empty");
+            empty.set_halign(Align::Center);
+            list.append(&empty);
+            return;
+        }
+
+        let show_toggles = entries.iter().any(|e| e.toggle_type.is_some());
+        for entry in entries {
+            if entry.is_separator {
+                let sep = Separator::new(Orientation::Horizontal);
+                sep.add_css_class("idock-tray-sep");
+                list.append(&sep);
+                continue;
+            }
+
+            let row = GtkBox::new(Orientation::Horizontal, 8);
+            row.set_hexpand(true);
+
+            if show_toggles {
+                let glyph = match (entry.toggle_type.as_deref(), entry.toggle_state) {
+                    (Some("checkmark"), 1) => "✓",
+                    (Some("checkmark"), -1) => "−",
+                    (Some("radio"), 1) => "●",
+                    (Some("radio"), 0) => "○",
+                    _ => " ",
+                };
+                let tgl = Label::new(Some(glyph));
+                tgl.add_css_class("idock-menu-toggle");
+                tgl.set_width_chars(2);
+                tgl.set_xalign(0.5);
+                row.append(&tgl);
+            }
+
+            if let Some(ref icon_name) = entry.icon_name {
+                let img = Image::from_icon_name(icon_name);
+                img.set_pixel_size(16);
+                img.set_valign(Align::Center);
+                row.append(&img);
+            }
+
+            let lbl = Label::new(Some(&entry.label));
+            lbl.set_halign(Align::Start);
+            lbl.set_hexpand(true);
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            row.append(&lbl);
+
+            if entry.has_submenu {
+                let chev = Label::new(Some("›"));
+                chev.add_css_class("idock-tray-chevron");
+                row.append(&chev);
+            }
+
+            let mbtn = Button::new();
+            mbtn.add_css_class("idock-menu-item");
+            mbtn.set_focusable(false);
+            mbtn.set_child(Some(&row));
+            mbtn.set_sensitive(entry.enabled);
+
+            let nav_weak = Rc::downgrade(self);
+            let item_ev = item.clone();
+            let mid = entry.id;
+            let has_submenu = entry.has_submenu;
+            let is_checkmark = entry.toggle_type.as_deref() == Some("checkmark");
+            let title = entry.label.clone();
+            mbtn.connect_clicked(move |_| {
+                let Some(nav) = nav_weak.upgrade() else {
+                    return;
+                };
+                if has_submenu {
+                    nav.stack.borrow_mut().push((mid, title.clone()));
+                    nav.load_current_level();
+                } else if is_checkmark {
+                    nav.manager.activate_menu_item(&item_ev, mid);
+                    let nav_refresh = Rc::downgrade(&nav);
+                    glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                        if let Some(n) = nav_refresh.upgrade() {
+                            if n.alive.get() && n.request_gen.get() == gen {
+                                n.load_current_level();
+                            }
+                        }
+                    });
+                } else {
+                    nav.manager.activate_menu_item(&item_ev, mid);
+                    if let Some(p) = nav.popover.upgrade() {
+                        p.popdown();
+                    }
+                }
+            });
+            list.append(&mbtn);
+        }
+    }
+}
+
+fn clear_box(container: &GtkBox) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
 fn populate_tray_list(
     tray_list: &GtkBox,
     tray_count: &Label,
     manager: &TrayManager,
     parent_popover: &glib::WeakRef<Popover>,
-    scope_class: &str,
+    nav: &std::rc::Weak<MenuNav>,
 ) {
-    while let Some(child) = tray_list.first_child() {
-        tray_list.remove(&child);
-    }
+    clear_box(tray_list);
 
     let items = manager.items();
     tray_count.set_text(&items.len().to_string());
@@ -484,7 +771,7 @@ fn populate_tray_list(
     }
 
     for item in items {
-        let row_btn = build_tray_row(&item, manager, parent_popover, scope_class);
+        let row_btn = build_tray_row(&item, manager, parent_popover, nav);
         tray_list.append(&row_btn);
     }
 }
@@ -493,14 +780,23 @@ fn build_tray_row(
     item: &TrayItem,
     manager: &TrayManager,
     parent_popover: &glib::WeakRef<Popover>,
-    scope_class: &str,
+    nav: &std::rc::Weak<MenuNav>,
 ) -> Button {
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.set_hexpand(true);
 
-    let icon = item.make_icon_image(20);
+    let icon_orb = GtkBox::new(Orientation::Horizontal, 0);
+    icon_orb.add_css_class("idock-tray-icon-orb");
+    icon_orb.set_overflow(Overflow::Hidden);
+    icon_orb.set_halign(Align::Center);
+    icon_orb.set_valign(Align::Center);
+    let icon = item.make_icon_image(18);
+    icon.set_halign(Align::Center);
     icon.set_valign(Align::Center);
-    row.append(&icon);
+    icon.set_hexpand(true);
+    icon.set_vexpand(true);
+    icon_orb.append(&icon);
+    row.append(&icon_orb);
 
     let name = Label::new(Some(&item.display_name()));
     name.add_css_class("idock-tray-row-label");
@@ -517,7 +813,7 @@ fn build_tray_row(
         row.append(&dot);
     }
 
-    if item.menu_path.is_some() {
+    if item.has_menu() {
         let chev = Label::new(Some("›"));
         chev.add_css_class("idock-tray-chevron");
         row.append(&chev);
@@ -528,15 +824,16 @@ fn build_tray_row(
     btn.set_focusable(false);
     btn.set_child(Some(&row));
 
+    // Left-click opens the tray menu directly (or falls back to Activate if no menu exists),
+    // matching how users expect menu-driven trays like nm-applet and blueman to respond.
     let mgr_click = manager.clone();
     let item_click = item.clone();
     let pop_weak = parent_popover.clone();
-    let scope_click = scope_class.to_string();
-    let btn_weak = btn.downgrade();
+    let nav_click = nav.clone();
     btn.connect_clicked(move |_| {
-        if item_click.item_is_menu && item_click.menu_path.is_some() {
-            if let Some(anchor) = btn_weak.upgrade() {
-                open_tray_item_menu(&anchor, &item_click, &mgr_click, &scope_click);
+        if item_click.has_menu() {
+            if let Some(n) = nav_click.upgrade() {
+                n.open_item(&item_click, true);
             }
         } else {
             mgr_click.activate(&item_click, 0, 0);
@@ -549,66 +846,21 @@ fn build_tray_row(
     let right_click = GestureClick::builder().button(3).build();
     let mgr_menu = manager.clone();
     let item_menu = item.clone();
-    let scope_menu = scope_class.to_string();
-    let btn_weak_rc = btn.downgrade();
+    let pop_rc = parent_popover.clone();
+    let nav_rc = nav.clone();
     right_click.connect_pressed(move |_, _, _, _| {
-        if let Some(anchor) = btn_weak_rc.upgrade() {
-            open_tray_item_menu(&anchor, &item_menu, &mgr_menu, &scope_menu);
+        if item_menu.has_menu() {
+            if let Some(n) = nav_rc.upgrade() {
+                n.open_item(&item_menu, false);
+            }
+        } else {
+            mgr_menu.context_menu(&item_menu, 0, 0);
+            if let Some(p) = pop_rc.upgrade() {
+                p.popdown();
+            }
         }
     });
     btn.add_controller(right_click);
 
     btn
-}
-
-fn open_tray_item_menu(anchor: &Button, item: &TrayItem, manager: &TrayManager, scope_class: &str) {
-    let anchor_weak = anchor.downgrade();
-    let mgr = manager.clone();
-    let item_owned = item.clone();
-    let scope_owned = scope_class.to_string();
-    manager.fetch_menu(item, move |entries| {
-        let Some(anchor_btn) = anchor_weak.upgrade() else {
-            return;
-        };
-        if entries.is_empty() {
-            mgr.context_menu(&item_owned, 0, 0);
-            return;
-        }
-        let menu_pop = Popover::new();
-        menu_pop.add_css_class("idock-popover");
-        menu_pop.add_css_class(&scope_owned);
-        menu_pop.set_has_arrow(true);
-        menu_pop.set_position(PositionType::Right);
-        menu_pop.set_parent(&anchor_btn);
-        menu_pop.set_autohide(true);
-
-        let list = GtkBox::new(Orientation::Vertical, 2);
-        for entry in entries {
-            if entry.is_separator {
-                list.append(&Separator::new(Orientation::Horizontal));
-                continue;
-            }
-            let lbl = Label::new(Some(&entry.label));
-            lbl.set_halign(Align::Start);
-            let mbtn = Button::new();
-            mbtn.add_css_class("idock-menu-item");
-            mbtn.set_child(Some(&lbl));
-            mbtn.set_sensitive(entry.enabled);
-            let mgr_ev = mgr.clone();
-            let item_ev = item_owned.clone();
-            let pop_ref = menu_pop.clone();
-            let mid = entry.id;
-            mbtn.connect_clicked(move |_| {
-                mgr_ev.activate_menu_item(&item_ev, mid);
-                pop_ref.popdown();
-            });
-            list.append(&mbtn);
-        }
-
-        menu_pop.set_child(Some(&list));
-        menu_pop.connect_closed(|p| {
-            p.unparent();
-        });
-        menu_pop.popup();
-    });
 }
