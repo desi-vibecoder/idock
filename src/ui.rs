@@ -2730,8 +2730,11 @@ fn draw_fallback_app_icon(_area: &DrawingArea, cr: &gtk4::cairo::Context, width:
     let bg_r = side * 0.44;
 
     cr.arc(cx, cy, bg_r, 0.0, 2.0 * PI);
-    cr.set_source_rgba(0.39, 0.45, 0.55, 0.34);
-    let _ = cr.fill();
+    cr.set_source_rgba(0.39, 0.45, 0.55, 0.42);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.90, 0.93, 0.98, 0.46);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
 
     // Single minimal emblem so missing app icons cannot be mistaken for the App Drawer grid.
     let outer_r = side * 0.22;

@@ -387,16 +387,8 @@ where
     icon_clip.set_overflow(Overflow::Hidden);
     icon_clip.set_halign(Align::Center);
     icon_clip.set_valign(Align::Center);
-    icon_clip.set_hexpand(true);
-    icon_clip.set_vexpand(true);
     icon_clip.append(icon_widget);
-
-    let icon_orb = GtkBox::new(Orientation::Horizontal, 0);
-    icon_orb.add_css_class("idock-drawer-icon-orb");
-    icon_orb.set_halign(Align::Center);
-    icon_orb.set_valign(Align::Center);
-    icon_orb.append(&icon_clip);
-    vbox.append(&icon_orb);
+    vbox.append(&icon_clip);
 
     let label = Label::new(Some(&app.name));
     label.add_css_class("idock-drawer-label");

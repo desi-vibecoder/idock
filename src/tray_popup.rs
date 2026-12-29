@@ -4,8 +4,9 @@ use crate::tray::{TrayItem, TrayManager, TrayMenuEntry};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    pango, Align, Box as GtkBox, Button, GestureClick, Image, Label, Orientation, Overflow,
-    PolicyType, Popover, PositionType, ProgressBar, ScrolledWindow, Separator,
+    pango, Align, Box as GtkBox, Button, FlowBox, GestureClick, Image, Label, Orientation,
+    Overflow, PolicyType, Popover, PositionType, ProgressBar, ScrolledWindow, SelectionMode,
+    Separator,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -152,7 +153,7 @@ impl TrayPopup {
             None
         };
 
-        // Background Apps (StatusNotifierItem system tray) stack section
+        // Background Apps (StatusNotifierItem system tray) Control Center bubble grid
         let tray_section = if config.enable_system_tray {
             let sep = Separator::new(Orientation::Horizontal);
             sep.add_css_class("idock-tray-sep");
@@ -170,21 +171,43 @@ impl TrayPopup {
             tray_header.append(&tray_count);
             root.append(&tray_header);
 
-            let tray_list = GtkBox::new(Orientation::Vertical, 4);
-            tray_list.add_css_class("idock-tray-apps-list");
+            let tray_pod = GtkBox::new(Orientation::Vertical, 0);
+            tray_pod.add_css_class("idock-tray-grid-pod");
+
+            let tray_grid = FlowBox::new();
+            tray_grid.add_css_class("idock-tray-grid");
+            if is_compact {
+                tray_grid.add_css_class("compact");
+            }
+            tray_grid.set_homogeneous(true);
+            tray_grid.set_selection_mode(SelectionMode::None);
+            tray_grid.set_min_children_per_line(4);
+            tray_grid.set_max_children_per_line(4);
+            tray_grid.set_column_spacing(if is_compact { 6 } else { 8 });
+            tray_grid.set_row_spacing(10);
+            tray_grid.set_halign(Align::Fill);
+            tray_grid.set_valign(Align::Start);
+
+            let tray_empty = Label::new(Some("No background tray apps"));
+            tray_empty.add_css_class("idock-tray-empty");
+            tray_empty.set_halign(Align::Center);
+            tray_empty.set_visible(false);
+
+            tray_pod.append(&tray_grid);
+            tray_pod.append(&tray_empty);
 
             let tray_scroll = ScrolledWindow::builder()
                 .hscrollbar_policy(PolicyType::Never)
                 .vscrollbar_policy(PolicyType::Automatic)
                 .propagate_natural_height(true)
-                .max_content_height(180)
+                .max_content_height(if is_compact { 190 } else { 220 })
                 .has_frame(false)
-                .child(&tray_list)
+                .child(&tray_pod)
                 .build();
             tray_scroll.add_css_class("idock-tray-scroll");
             root.append(&tray_scroll);
 
-            Some((tray_list, tray_count))
+            Some((tray_grid, tray_empty, tray_count))
         } else {
             None
         };
@@ -289,9 +312,11 @@ impl TrayPopup {
             glib::ControlFlow::Continue
         });
 
-        if let Some((tray_list, tray_count)) = tray_section {
+        if let Some((tray_grid, tray_empty, tray_count)) = tray_section {
+            let show_tooltips = config.show_tooltips && !config.touch_mode;
             let rebuild_tray = {
-                let tray_list = tray_list.clone();
+                let tray_grid = tray_grid.clone();
+                let tray_empty = tray_empty.clone();
                 let tray_count = tray_count.clone();
                 let mgr = tray_manager.clone();
                 let parent_pop = popover.downgrade();
@@ -301,7 +326,16 @@ impl TrayPopup {
                     if !alive_check.get() {
                         return;
                     }
-                    populate_tray_list(&tray_list, &tray_count, &mgr, &parent_pop, &nav_weak);
+                    populate_tray_grid(
+                        &tray_grid,
+                        &tray_empty,
+                        &tray_count,
+                        &mgr,
+                        &parent_pop,
+                        &nav_weak,
+                        is_compact,
+                        show_tooltips,
+                    );
                 }
             };
             rebuild_tray();
@@ -750,79 +784,87 @@ fn clear_box(container: &GtkBox) {
     }
 }
 
-fn populate_tray_list(
-    tray_list: &GtkBox,
+#[allow(clippy::too_many_arguments)]
+fn populate_tray_grid(
+    tray_grid: &FlowBox,
+    tray_empty: &Label,
     tray_count: &Label,
     manager: &TrayManager,
     parent_popover: &glib::WeakRef<Popover>,
     nav: &std::rc::Weak<MenuNav>,
+    is_compact: bool,
+    show_tooltips: bool,
 ) {
-    clear_box(tray_list);
+    while let Some(child) = tray_grid.first_child() {
+        tray_grid.remove(&child);
+    }
 
     let items = manager.items();
     tray_count.set_text(&items.len().to_string());
 
     if items.is_empty() {
-        let empty = Label::new(Some("No background tray apps"));
-        empty.add_css_class("idock-tray-empty");
-        empty.set_halign(Align::Center);
-        tray_list.append(&empty);
+        tray_grid.set_visible(false);
+        tray_empty.set_visible(true);
         return;
     }
 
+    tray_empty.set_visible(false);
+    tray_grid.set_visible(true);
     for item in items {
-        let row_btn = build_tray_row(&item, manager, parent_popover, nav);
-        tray_list.append(&row_btn);
+        let tile = build_tray_bubble(
+            &item,
+            manager,
+            parent_popover,
+            nav,
+            is_compact,
+            show_tooltips,
+        );
+        let child = gtk4::FlowBoxChild::new();
+        child.set_focusable(false);
+        child.set_child(Some(&tile));
+        tray_grid.append(&child);
     }
 }
 
-fn build_tray_row(
+fn build_tray_bubble(
     item: &TrayItem,
     manager: &TrayManager,
     parent_popover: &glib::WeakRef<Popover>,
     nav: &std::rc::Weak<MenuNav>,
-) -> Button {
-    let row = GtkBox::new(Orientation::Horizontal, 10);
-    row.set_hexpand(true);
+    is_compact: bool,
+    show_tooltips: bool,
+) -> GtkBox {
+    let tile = GtkBox::new(Orientation::Vertical, 4);
+    tile.add_css_class("idock-tray-bubble-tile");
+    tile.set_halign(Align::Center);
+    tile.set_valign(Align::Start);
 
-    let icon_orb = GtkBox::new(Orientation::Horizontal, 0);
-    icon_orb.add_css_class("idock-tray-icon-orb");
-    icon_orb.set_overflow(Overflow::Hidden);
-    icon_orb.set_halign(Align::Center);
-    icon_orb.set_valign(Align::Center);
-    let icon = item.make_icon_image(18);
+    let icon_size = if is_compact { 24 } else { 26 };
+    let icon_clip = GtkBox::new(Orientation::Horizontal, 0);
+    icon_clip.add_css_class("idock-app-icon-clip");
+    icon_clip.set_overflow(Overflow::Hidden);
+    icon_clip.set_halign(Align::Center);
+    icon_clip.set_valign(Align::Center);
+    let icon = item.make_icon_image(icon_size);
     icon.set_halign(Align::Center);
     icon.set_valign(Align::Center);
-    icon.set_hexpand(true);
-    icon.set_vexpand(true);
-    icon_orb.append(&icon);
-    row.append(&icon_orb);
-
-    let name = Label::new(Some(&item.display_name()));
-    name.add_css_class("idock-tray-row-label");
-    name.set_halign(Align::Start);
-    name.set_hexpand(true);
-    name.set_ellipsize(pango::EllipsizeMode::End);
-    row.append(&name);
-
-    if item.needs_attention() {
-        let dot = GtkBox::new(Orientation::Horizontal, 0);
-        dot.add_css_class("idock-dot");
-        dot.add_css_class("urgent");
-        dot.set_valign(Align::Center);
-        row.append(&dot);
-    }
-
-    if item.has_menu() {
-        let chev = Label::new(Some("›"));
-        chev.add_css_class("idock-tray-chevron");
-        row.append(&chev);
-    }
+    icon_clip.append(&icon);
 
     let btn = Button::new();
-    btn.add_css_class("idock-tray-row");
+    btn.add_css_class("idock-tray-bubble");
+    btn.add_css_class("circular");
+    if item.needs_attention() {
+        btn.add_css_class("has-attention");
+    }
+    btn.set_halign(Align::Center);
+    btn.set_valign(Align::Center);
     btn.set_focusable(false);
-    btn.set_child(Some(&row));
+    btn.set_child(Some(&icon_clip));
+    if show_tooltips {
+        btn.set_tooltip_text(Some(&item.display_name()));
+    } else {
+        btn.set_has_tooltip(false);
+    }
 
     // Left-click opens the tray menu directly (or falls back to Activate if no menu exists),
     // matching how users expect menu-driven trays like nm-applet and blueman to respond.
@@ -862,5 +904,15 @@ fn build_tray_row(
     });
     btn.add_controller(right_click);
 
-    btn
+    let caption = Label::new(Some(&item.display_name()));
+    caption.add_css_class("idock-tray-bubble-label");
+    caption.set_halign(Align::Center);
+    caption.set_justify(gtk4::Justification::Center);
+    caption.set_max_width_chars(8);
+    caption.set_lines(1);
+    caption.set_ellipsize(pango::EllipsizeMode::End);
+
+    tile.append(&btn);
+    tile.append(&caption);
+    tile
 }

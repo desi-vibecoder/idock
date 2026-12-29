@@ -25,8 +25,7 @@ pub struct EffectiveLayout {
 
 impl EffectiveLayout {
     pub fn app_btn_outer(&self) -> i32 {
-        // padding (L+R) + 1px circular glass orb border (L+R)
-        self.app_btn_content + self.btn_padding * 2 + 2
+        self.app_btn_content + self.btn_padding * 2
     }
 
     pub fn action_btn_outer(&self) -> i32 {
@@ -101,7 +100,7 @@ pub fn compute_layout(
     let mut padding_y = config.padding_y;
     let mut item_spacing = config.item_spacing;
     let mut outer_padding_x = config.outer_padding_x;
-    let mut btn_padding = if icon_size <= 36 { 2 } else { 3 };
+    let mut btn_padding = if icon_size <= 36 { 3 } else { 4 };
     let mut sep_margin_x = if icon_size <= 36 { 3 } else { 4 };
     let mut touch_target = if config.touch_mode {
         config.touch_min_target
@@ -143,7 +142,7 @@ pub fn compute_layout(
         let handle_height = (config.auto_hide_trigger_height / 2).clamp(4, 6);
 
         let dot_extra = if config.show_running_dots { 8 } else { 0 };
-        let app_btn_outer = app_btn_content + btn_padding * 2 + 2;
+        let app_btn_outer = app_btn_content + btn_padding * 2;
         EffectiveLayout {
             icon_size,
             padding_x,
@@ -513,6 +512,26 @@ pub fn generate_css(
     outline-width: 0;
     transform: none;
 }}
+
+.{scope} button.idock-tray-bubble:hover,
+.{scope} button.idock-tray-bubble:active,
+.{scope} button.idock-tray-bubble:focus,
+.{scope} button.idock-tray-bubble:focus-visible,
+.{scope} button.idock-tray-back-btn:hover,
+.{scope} button.idock-tray-back-btn:active,
+.{scope} button.idock-tray-back-btn:focus,
+.{scope} button.idock-tray-back-btn:focus-visible {{
+    background-color: transparent;
+    background-image: {orb_gradient};
+    border-top-color: {orb_border_top};
+    border-left-color: {orb_border_left};
+    border-right-color: {orb_border_right};
+    border-bottom-color: {orb_border_bottom};
+    box-shadow: {orb_shadow};
+    outline: none;
+    outline-width: 0;
+    transform: none;
+}}
 "#,
             scope = scope,
             orb_gradient = palette.orb_gradient,
@@ -832,16 +851,11 @@ window.idock-window.{scope} revealer,
     min-height: {btn_min}px;
     padding: {btn_pad}px;
     border-radius: 999px;
+    background: transparent;
     background-color: transparent;
-    background-image: {orb_gradient};
-    background-clip: padding-box;
-    border-style: solid;
-    border-width: 1px;
-    border-top-color: {orb_border_top};
-    border-left-color: {orb_border_left};
-    border-right-color: {orb_border_right};
-    border-bottom-color: {orb_border_bottom};
-    box-shadow: {orb_shadow};
+    background-image: none;
+    border: none;
+    box-shadow: none;
 }}
 
 .{scope} .idock-app-icon-clip {{
@@ -1271,67 +1285,101 @@ popover.idock-tray-popover.{scope} > contents {{
     box-shadow: none;
 }}
 
-.{scope} button.idock-tray-row {{
+.{scope} .idock-tray-grid-pod {{
     background-color: {card_bg};
     background-image: {glass_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    border-radius: 28px;
+    padding: 12px 10px;
+    box-shadow: {glass_shadow};
+}}
+
+.{scope} .idock-tray-grid,
+.{scope} .idock-tray-grid > flowboxchild,
+.{scope} .idock-tray-grid > flowboxchild:hover,
+.{scope} .idock-tray-grid > flowboxchild:selected,
+.{scope} .idock-tray-grid > flowboxchild:focus {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+}}
+
+.{scope} button.idock-tray-bubble {{
+    min-width: 56px;
+    min-height: 56px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    background-color: transparent;
+    background-image: {orb_gradient};
+    background-clip: padding-box;
     border-style: solid;
     border-width: 1px;
     border-top-color: {orb_border_top};
     border-left-color: {orb_border_left};
     border-right-color: {orb_border_right};
     border-bottom-color: {orb_border_bottom};
-    border-radius: 999px;
     box-shadow: {orb_shadow};
     outline: none;
-    padding: 7px 12px;
-    min-height: {menu_min_height}px;
-    color: {popover_fg};
-    text-shadow: {action_shadow};
     transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 
-.{scope} button.idock-tray-row:hover {{
-    background-color: {card_bg};
-    background-image: {glass_gradient};
+.{scope} .idock-tray-grid.compact button.idock-tray-bubble {{
+    min-width: 50px;
+    min-height: 50px;
+}}
+
+.{scope} button.idock-tray-bubble:hover {{
+    background-color: transparent;
+    background-image: {orb_gradient};
     border-top-color: {orb_border_top};
     border-left-color: {orb_border_left};
     border-right-color: {orb_border_right};
     border-bottom-color: {orb_border_bottom};
     box-shadow: {orb_shadow};
     outline: none;
-    transform: translateY(-1px) scale(1.015);
+    transform: translateY(-2px) scale(1.06);
 }}
 
-.{scope} .idock-drawer-icon-orb {{
-    padding: 6px;
-    border-radius: 999px;
+.{scope} button.idock-tray-bubble:active {{
     background-color: transparent;
     background-image: {orb_gradient};
-    background-clip: padding-box;
-    border-style: solid;
-    border-width: 1px;
     border-top-color: {orb_border_top};
     border-left-color: {orb_border_left};
     border-right-color: {orb_border_right};
     border-bottom-color: {orb_border_bottom};
     box-shadow: {orb_shadow};
+    outline: none;
+    transform: scale(0.93);
 }}
 
-.{scope} .idock-tray-icon-orb {{
-    min-width: 28px;
-    min-height: 28px;
-    padding: 3px;
-    border-radius: 999px;
+.{scope} button.idock-tray-bubble:focus,
+.{scope} button.idock-tray-bubble:focus-visible {{
     background-color: transparent;
     background-image: {orb_gradient};
-    background-clip: padding-box;
-    border-style: solid;
-    border-width: 1px;
     border-top-color: {orb_border_top};
     border-left-color: {orb_border_left};
     border-right-color: {orb_border_right};
     border-bottom-color: {orb_border_bottom};
     box-shadow: {orb_shadow};
+    outline: none;
+}}
+
+.{scope} .idock-tray-bubble-label {{
+    font-size: 10px;
+    font-weight: 600;
+    color: {disabled_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} button.idock-tray-back-btn {{
@@ -1368,11 +1416,6 @@ popover.idock-tray-popover.{scope} > contents {{
     transform: scale(1.06);
 }}
 
-.{scope} .idock-tray-row-label {{
-    font-size: 12px;
-    color: {popover_fg};
-}}
-
 .{scope} .idock-tray-chevron {{
     font-size: 14px;
     color: {disabled_fg};
@@ -1386,7 +1429,8 @@ popover.idock-tray-popover.{scope} > contents {{
 
 {launch_bounce_css}
 {interaction_css}
-.{scope} button.idock-tray-btn.has-attention {{
+.{scope} button.idock-tray-btn.has-attention,
+.{scope} button.idock-tray-bubble.has-attention {{
     border-color: {dot_urgent};
 }}
 "#,
@@ -1537,9 +1581,11 @@ mod tests {
         let css = generate_css(&cfg, true, &layout, "idock-mon-0");
         assert!(css.contains("border-radius: 999px;"));
         assert!(css.contains(".idock-mon-0 .idock-app-icon"));
-        assert!(css.contains(".idock-mon-0 .idock-drawer-icon-orb"));
-        assert!(css.contains(".idock-mon-0 .idock-tray-icon-orb"));
+        assert!(css.contains(".idock-mon-0 .idock-tray-grid-pod"));
+        assert!(css.contains(".idock-mon-0 button.idock-tray-bubble"));
         assert!(css.contains(".idock-mon-0 button.idock-tray-back-btn"));
+        assert!(!css.contains(".idock-drawer-icon-orb"));
+        assert!(!css.contains(".idock-tray-icon-orb"));
         assert!(css.contains("transform: translateY(-4px) scale(1.12);"));
         assert!(css.contains("transform: translateY(-2px) scale(1.07);"));
         assert!(!css.contains("button.idock-close-btn:hover"));
