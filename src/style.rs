@@ -400,6 +400,25 @@ pub fn generate_css(
         }
     };
 
+    let (handle_bg, handle_border, handle_shadow) = if let Some(color) =
+        config.parsed_auto_hide_handle_color().ok().flatten()
+    {
+        let alpha = color.a.unwrap_or(1.0).clamp(0.0, 1.0);
+        let bg = color.to_css_rgba_shifted(0.0, alpha);
+        if alpha <= 0.0 {
+            (bg, "transparent".to_string(), "none".to_string())
+        } else {
+            let border = color.to_css_rgba_shifted(0.0, (alpha * 0.75).clamp(0.0, 1.0));
+            (bg, border, "0 1px 4px rgba(0, 0, 0, 0.25)".to_string())
+        }
+    } else {
+        (
+            palette.handle_bg.to_string(),
+            palette.handle_border.to_string(),
+            "inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 1px 4px rgba(0, 0, 0, 0.25)".to_string(),
+        )
+    };
+
     let launch_bounce_css = if dur > 0 {
         format!(
             r#"
@@ -954,9 +973,7 @@ window.idock-window.{scope} revealer,
     border-radius: 999px;
     background-color: {handle_bg};
     border: 1px solid {handle_border};
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.90),
-        0 1px 4px rgba(0, 0, 0, 0.25);
+    box-shadow: {handle_shadow};
     transition:
         background-color {dur}ms ease,
         min-width {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1487,8 +1504,9 @@ popover.idock-tray-popover.{scope} > contents {{
         handle_hover_width =
             (layout.handle_width + 20).min((layout.trigger_width - 8).max(layout.handle_width)),
         handle_height = layout.handle_height,
-        handle_bg = palette.handle_bg,
-        handle_border = palette.handle_border,
+        handle_bg = handle_bg,
+        handle_border = handle_border,
+        handle_shadow = handle_shadow,
         menu_min_height = menu_min_height,
         popover_bg = palette.popover_bg,
         popover_fg = palette.popover_fg,
@@ -1720,5 +1738,27 @@ mod tests {
         assert!(!resolve_is_dark(&light_cfg, true));
         assert!(resolve_is_dark(&auto_cfg, true));
         assert!(!resolve_is_dark(&auto_cfg, false));
+    }
+
+    #[test]
+    fn applies_custom_auto_hide_handle_color() {
+        let mut cfg = Config::default();
+        let layout = compute_layout(&cfg, None, cfg.pinned.len());
+
+        let default_css = generate_css(&cfg, true, &layout, "idock-mon-0");
+        assert!(default_css.contains("background-color: rgba(255, 255, 255, 0.80);"));
+        assert!(default_css.contains("inset 0 1px 0 rgba(255, 255, 255, 0.90)"));
+
+        cfg.auto_hide_handle_color = Some("#ff6961cc".into());
+        let custom_css = generate_css(&cfg, true, &layout, "idock-mon-0");
+        assert!(custom_css.contains("background-color: rgba(255, 105, 97, 0.80);"));
+        assert!(custom_css.contains("border: 1px solid rgba(255, 105, 97, 0.60);"));
+        assert!(!custom_css.contains("inset 0 1px 0 rgba(255, 255, 255, 0.90)"));
+
+        cfg.auto_hide_handle_color = Some("rgba(0, 0, 0, 0.0)".into());
+        let clear_css = generate_css(&cfg, true, &layout, "idock-mon-0");
+        assert!(clear_css.contains("background-color: rgba(0, 0, 0, 0.00);"));
+        assert!(clear_css.contains("border: 1px solid transparent;"));
+        assert!(clear_css.contains("box-shadow: none;"));
     }
 }

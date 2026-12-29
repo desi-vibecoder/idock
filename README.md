@@ -123,6 +123,7 @@ auto_hide_delay_ms = 650
 auto_hide_trigger_height = 10
 auto_hide_trigger_width = 220
 auto_hide_show_handle = true
+# auto_hide_handle_color = "#ffffffcc" # optional bar color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
 auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility

@@ -192,6 +192,9 @@ pub struct Config {
     pub auto_hide_trigger_width: i32,
     /// Show a subtle iPadOS home-indicator grabber pill when auto-hidden.
     pub auto_hide_show_handle: bool,
+    /// Custom color for the auto-hide grabber pill (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`).
+    /// When omitted, uses the built-in dark/light glass indicator color.
+    pub auto_hide_handle_color: Option<String>,
     /// Keep the dock visible when no windows are open on niri.
     pub auto_hide_keep_visible_when_empty: bool,
     /// Enable touchscreen optimizations (larger hit targets, long-press menus, swipe gestures).
@@ -407,6 +410,7 @@ impl Default for Config {
             auto_hide_trigger_height: 10,
             auto_hide_trigger_width: 220,
             auto_hide_show_handle: true,
+            auto_hide_handle_color: None,
             auto_hide_keep_visible_when_empty: true,
             touch_mode: true,
             touch_min_target: 48,
@@ -538,6 +542,13 @@ impl Config {
         }
     }
 
+    pub fn parsed_auto_hide_handle_color(&self) -> Result<Option<RgbaColor>, String> {
+        match self.auto_hide_handle_color.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => RgbaColor::parse(raw).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(20..=128).contains(&self.icon_size) {
             return Err(format!(
@@ -595,6 +606,7 @@ impl Config {
             ));
         }
         self.parsed_bg_color()?;
+        self.parsed_auto_hide_handle_color()?;
         if self.auto_hide_delay_ms > 10_000 {
             return Err(format!(
                 "auto_hide_delay_ms must be <= 10000, got {}",
@@ -928,6 +940,7 @@ auto_hide_delay_ms = 650
 auto_hide_trigger_height = 10
 auto_hide_trigger_width = 220
 auto_hide_show_handle = true
+# auto_hide_handle_color = "#ffffffcc" # optional grabber bar color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
 auto_hide_keep_visible_when_empty = true
 
 # Touch compatibility
@@ -1082,6 +1095,9 @@ quit_skip_confirmation = true
         assert!(Config::from_toml_str("bg_color = \"not-a-color\"").is_err());
         assert!(Config::from_toml_str("bg_color = \"#12345\"").is_err());
         assert!(Config::from_toml_str("bg_color = \"rgba(0,0,0,2.0)\"").is_err());
+        assert!(Config::from_toml_str("auto_hide_handle_color = \"not-a-color\"").is_err());
+        assert!(Config::from_toml_str("auto_hide_handle_color = \"#12345\"").is_err());
+        assert!(Config::from_toml_str("auto_hide_handle_color = \"#ff6961cc\"").is_ok());
         assert!(Config::from_toml_str("opacity = 1.5").is_err());
         assert!(Config::from_toml_str("auto_hide_trigger_height = 2").is_err());
         assert!(Config::from_toml_str("touch_min_target = 16").is_err());

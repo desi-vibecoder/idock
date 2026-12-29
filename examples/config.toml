@@ -84,6 +84,7 @@ auto_hide_delay_ms = 500          # Hide delay after pointer leaves (0..=10000 m
 auto_hide_trigger_height = 8      # Bottom-edge reveal strip height in px (4..=48)
 auto_hide_trigger_width = 280     # Bottom-edge reveal strip width in px (64..=800)
 auto_hide_show_handle = true      # Show subtle home-indicator bar while hidden
+# auto_hide_handle_color = "#ffffffcc" # Optional grabber bar color (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba)
 auto_hide_keep_visible_when_empty = true # Stay visible when no windows are open
 
 # ---------------------------------------------------------------------------
