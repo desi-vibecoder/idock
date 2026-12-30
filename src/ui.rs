@@ -464,6 +464,7 @@ struct AutoHideController {
     revealer: Revealer,
     reveal_strip: GtkBox,
     pending_hide: RefCell<Option<glib::SourceId>>,
+    defer_hide_strip: Cell<bool>,
 }
 
 impl AutoHideController {
@@ -475,6 +476,7 @@ impl AutoHideController {
             revealer,
             reveal_strip,
             pending_hide: RefCell::new(None),
+            defer_hide_strip: Cell::new(false),
         });
 
         controller.revealer.set_reveal_child(true);
@@ -512,8 +514,33 @@ impl AutoHideController {
 
     fn reveal(&self) {
         self.cancel_pending_hide();
-        self.reveal_strip.set_visible(false);
+        if !self.defer_hide_strip.get() {
+            self.reveal_strip.set_visible(false);
+        }
         self.revealer.set_reveal_child(true);
+    }
+
+    fn reveal_keeping_strip(self: &Rc<Self>) {
+        self.defer_hide_strip.set(true);
+        self.policy.borrow_mut().suppress_hold_until_next_press = false;
+        self.policy
+            .borrow_mut()
+            .on_interaction_pulse(now_ms(), TOUCH_REVEAL_HOLD_MS);
+        self.reveal();
+    }
+
+    fn finish_strip_reveal(self: &Rc<Self>) {
+        self.defer_hide_strip.set(false);
+        if self.revealer.reveals_child() {
+            self.reveal_strip.set_visible(false);
+        }
+        let next = self
+            .policy
+            .borrow_mut()
+            .on_interaction_pulse(now_ms(), TOUCH_REVEAL_HOLD_MS);
+        if let Some(delay) = next {
+            self.schedule_with_delay(delay);
+        }
     }
 
     fn start_hide(&self) {
@@ -1461,29 +1488,126 @@ fn spawn_dock_instance(
         });
         reveal_strip.add_controller(strip_tap);
 
-        // Swipe up on bottom edge handle to reveal; vertical swipe down on pill to hide.
+        // Swipe up on bottom edge handle to reveal (continuing upward triggers niri overview).
         if config.touch_mode {
             let swipe_up = GestureDrag::new();
             let hide_swipe_up = Rc::clone(&auto_hide);
-            swipe_up.connect_drag_update(move |gesture, offset_x, offset_y| {
-                if offset_y <= SWIPE_UP_THRESHOLD && offset_y.abs() > offset_x.abs() * 1.2 {
-                    hide_swipe_up.reveal_from_touch();
-                    gesture.reset();
-                }
-            });
-            reveal_strip.add_controller(swipe_up);
+            let state_swipe_up = Rc::clone(&state);
+            let revealed = Rc::new(Cell::new(false));
+            let overview_fired = Rc::new(Cell::new(false));
 
-            let swipe_down = GestureDrag::new();
-            let hide_swipe_down = Rc::clone(&auto_hide);
-            swipe_down.connect_drag_update(move |gesture, offset_x, offset_y| {
-                // Require clearly vertical downward motion so horizontal icon scrolling never hides.
-                if offset_y >= SWIPE_DOWN_THRESHOLD && offset_y.abs() > offset_x.abs() * 1.4 {
-                    hide_swipe_down.hide_now();
-                    gesture.reset();
+            let rev_begin = Rc::clone(&revealed);
+            let fire_begin = Rc::clone(&overview_fired);
+            swipe_up.connect_drag_begin(move |_, _, _| {
+                rev_begin.set(false);
+                fire_begin.set(false);
+            });
+
+            let rev_upd = Rc::clone(&revealed);
+            let fire_upd = Rc::clone(&overview_fired);
+            swipe_up.connect_drag_update(move |gesture, offset_x, offset_y| {
+                if !rev_upd.get()
+                    && offset_y <= SWIPE_UP_THRESHOLD
+                    && offset_y.abs() > offset_x.abs() * 1.2
+                {
+                    hide_swipe_up.reveal_keeping_strip();
+                    rev_upd.set(true);
+                }
+
+                let (overview_on, threshold) = {
+                    let st = state_swipe_up.borrow();
+                    let h = resolve_available_height(&st.config, st.target_monitor.as_ref());
+                    (
+                        st.config.swipe_up_overview,
+                        compute_swipe_overview_threshold(&st.config, h),
+                    )
+                };
+                if overview_on
+                    && should_trigger_swipe_overview(offset_x, offset_y, threshold, fire_upd.get())
+                {
+                    fire_upd.set(true);
+                    let _ = gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    actions::toggle_overview();
                 }
             });
-            pill.add_controller(swipe_down);
+
+            let hide_end = Rc::clone(&auto_hide);
+            let rev_end = Rc::clone(&revealed);
+            let fire_end = Rc::clone(&overview_fired);
+            swipe_up.connect_drag_end(move |_, _, _| {
+                if rev_end.replace(false) {
+                    hide_end.finish_strip_reveal();
+                }
+                fire_end.set(false);
+            });
+
+            let hide_cancel = Rc::clone(&auto_hide);
+            let rev_cancel = Rc::clone(&revealed);
+            let fire_cancel = Rc::clone(&overview_fired);
+            swipe_up.connect_cancel(move |_, _| {
+                if rev_cancel.replace(false) {
+                    hide_cancel.finish_strip_reveal();
+                }
+                fire_cancel.set(false);
+            });
+
+            reveal_strip.add_controller(swipe_up);
         }
+    }
+
+    // Swipe up on the visible dock pill triggers niri ToggleOverview (works with or without auto-hide);
+    // vertical swipe down hides the dock when auto-hide is enabled.
+    if config.touch_mode && (config.swipe_up_overview || config.auto_hide) {
+        let pill_drag = GestureDrag::new();
+        pill_drag.set_propagation_phase(PropagationPhase::Capture);
+        let handled = Rc::new(Cell::new(false));
+        let handled_begin = Rc::clone(&handled);
+        pill_drag.connect_drag_begin(move |_, _, _| {
+            handled_begin.set(false);
+        });
+
+        let state_drag = Rc::clone(&state);
+        let hide_drag = Rc::clone(&auto_hide);
+        let handled_upd = Rc::clone(&handled);
+        pill_drag.connect_drag_update(move |gesture, offset_x, offset_y| {
+            if handled_upd.get() {
+                return;
+            }
+            let (overview_on, auto_hide_on, threshold) = {
+                let st = state_drag.borrow();
+                let h = resolve_available_height(&st.config, st.target_monitor.as_ref());
+                (
+                    st.config.swipe_up_overview,
+                    st.config.auto_hide,
+                    compute_swipe_overview_threshold(&st.config, h),
+                )
+            };
+            if overview_on && should_trigger_swipe_overview(offset_x, offset_y, threshold, false) {
+                handled_upd.set(true);
+                let _ = gesture.set_state(gtk4::EventSequenceState::Claimed);
+                actions::toggle_overview();
+                return;
+            }
+            // Require clearly vertical downward motion so horizontal icon scrolling never hides.
+            if auto_hide_on
+                && offset_y >= SWIPE_DOWN_THRESHOLD
+                && offset_y.abs() > offset_x.abs() * 1.4
+            {
+                handled_upd.set(true);
+                let _ = gesture.set_state(gtk4::EventSequenceState::Claimed);
+                hide_drag.hide_now();
+            }
+        });
+
+        let handled_end = Rc::clone(&handled);
+        pill_drag.connect_drag_end(move |_, _, _| {
+            handled_end.set(false);
+        });
+        let handled_cancel = Rc::clone(&handled);
+        pill_drag.connect_cancel(move |_, _| {
+            handled_cancel.set(false);
+        });
+        pill.add_controller(pill_drag);
     }
 
     let widgets = Rc::new(DockWidgets {
@@ -1604,11 +1728,14 @@ fn apply_responsive_layout(state: &Rc<RefCell<DockState>>, widgets: &Rc<DockWidg
     }
 }
 
-fn resolve_available_width(config: &Config, target_monitor: Option<&gdk::Monitor>) -> Option<i32> {
+fn resolve_monitor_logical_size(
+    config: &Config,
+    target_monitor: Option<&gdk::Monitor>,
+) -> Option<(i32, i32)> {
     if let Some(mon) = target_monitor {
-        let w = mon.geometry().width();
-        if w > 0 {
-            return Some(w);
+        let geo = mon.geometry();
+        if geo.width() > 0 && geo.height() > 0 {
+            return Some((geo.width(), geo.height()));
         }
     }
 
@@ -1619,9 +1746,9 @@ fn resolve_available_width(config: &Config, target_monitor: Option<&gdk::Monitor
             .and_then(find_monitor)
             .or_else(|| display.monitors().item(0).and_then(|o| o.downcast().ok()));
         if let Some(mon) = monitor {
-            let w = mon.geometry().width();
-            if w > 0 {
-                return Some(w);
+            let geo = mon.geometry();
+            if geo.width() > 0 && geo.height() > 0 {
+                return Some((geo.width(), geo.height()));
             }
         }
     }
@@ -1647,8 +1774,33 @@ fn resolve_available_width(config: &Config, target_monitor: Option<&gdk::Monitor
     };
     matched
         .and_then(|o| o.logical_size)
-        .map(|(w, _)| w as i32)
-        .filter(|w| *w > 0)
+        .map(|(w, h)| (w as i32, h as i32))
+        .filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+fn resolve_available_width(config: &Config, target_monitor: Option<&gdk::Monitor>) -> Option<i32> {
+    resolve_monitor_logical_size(config, target_monitor).map(|(w, _)| w)
+}
+
+fn resolve_available_height(config: &Config, target_monitor: Option<&gdk::Monitor>) -> Option<i32> {
+    resolve_monitor_logical_size(config, target_monitor).map(|(_, h)| h)
+}
+
+fn compute_swipe_overview_threshold(config: &Config, screen_height: Option<i32>) -> f64 {
+    if let Some(px) = config.swipe_up_overview_distance {
+        return f64::from(px.clamp(40, 2000));
+    }
+    let h = f64::from(screen_height.unwrap_or(667).max(160));
+    h * config.swipe_up_overview_ratio.clamp(0.1, 0.95)
+}
+
+fn should_trigger_swipe_overview(
+    offset_x: f64,
+    offset_y: f64,
+    threshold: f64,
+    already_triggered: bool,
+) -> bool {
+    !already_triggered && offset_y <= -threshold && offset_y.abs() > offset_x.abs() * 1.2
 }
 
 pub(crate) fn apply_configured_monitor(
@@ -3098,5 +3250,29 @@ Theme=Tela-circle-dark
         };
         assert!(drawer_app_matches_pinned(&drawer_ff, &firefox));
         assert!(!drawer_app_matches_pinned(&drawer_ff, &files));
+    }
+
+    #[test]
+    fn computes_swipe_overview_threshold_and_trigger() {
+        let mut cfg = Config::default();
+        // Default 0.5 of iPhone 7 portrait (667px) -> center (~333.5px).
+        let center = compute_swipe_overview_threshold(&cfg, Some(667));
+        assert!((center - 333.5).abs() < 0.01);
+
+        // Landscape uses half of 375px.
+        let land = compute_swipe_overview_threshold(&cfg, Some(375));
+        assert!((land - 187.5).abs() < 0.01);
+
+        // Explicit pixel override supersedes ratio.
+        cfg.swipe_up_overview_distance = Some(220);
+        assert_eq!(compute_swipe_overview_threshold(&cfg, Some(1080)), 220.0);
+
+        // Directional and single-shot guards.
+        assert!(!should_trigger_swipe_overview(0.0, -219.0, 220.0, false));
+        assert!(should_trigger_swipe_overview(0.0, -220.0, 220.0, false));
+        assert!(should_trigger_swipe_overview(40.0, -250.0, 220.0, false));
+        assert!(!should_trigger_swipe_overview(230.0, -250.0, 220.0, false));
+        assert!(!should_trigger_swipe_overview(0.0, -300.0, 220.0, true));
+        assert!(!should_trigger_swipe_overview(0.0, 250.0, 220.0, false));
     }
 }

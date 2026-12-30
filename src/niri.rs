@@ -277,6 +277,14 @@ pub fn quit_payload(skip_confirmation: bool) -> serde_json::Value {
     })
 }
 
+pub fn toggle_overview_payload() -> serde_json::Value {
+    json!({
+        "Action": {
+            "ToggleOverview": {}
+        }
+    })
+}
+
 pub fn send_request(socket_path: &Path, payload: &serde_json::Value) -> Result<(), String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| {
         format!(
@@ -592,6 +600,10 @@ mod tests {
         assert_eq!(
             quit_payload(true),
             json!({"Action": {"Quit": {"skip_confirmation": true}}})
+        );
+        assert_eq!(
+            toggle_overview_payload(),
+            json!({"Action": {"ToggleOverview": {}}})
         );
     }
 

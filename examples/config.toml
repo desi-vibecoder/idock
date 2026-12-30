@@ -97,6 +97,9 @@ auto_hide_keep_visible_when_empty = true # Stay visible when no windows are open
 touch_mode = false
 touch_min_target = 40     # Minimum tap target in px when touch_mode = true (28..=96)
 long_press_ms = 450       # Hold time in ms (200..=2000; Back/Close hold uses >= 650 ms)
+swipe_up_overview = true  # Swipe up from hidden or shown dock to toggle niri overview (touch_mode = true)
+swipe_up_overview_ratio = 0.5 # Fraction of screen height (0.1..=0.95; 0.5 = center of screen)
+# swipe_up_overview_distance = 260 # Optional exact logical px override (40..=2000)
 
 # ---------------------------------------------------------------------------
 # 6. Visibility & indicators

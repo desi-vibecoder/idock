@@ -203,6 +203,13 @@ pub struct Config {
     pub touch_min_target: i32,
     /// Long-press duration in milliseconds to open an app's context menu on touch (200..=2000).
     pub long_press_ms: u32,
+    /// Toggle niri overview when swiping up past the screen center (or configured range) on touch.
+    /// Works whether the dock is currently hidden or shown.
+    pub swipe_up_overview: bool,
+    /// Fraction of monitor logical height to swipe upward to trigger overview (0.1..=0.95; default 0.5 = center).
+    pub swipe_up_overview_ratio: f64,
+    /// Optional explicit upward swipe distance in logical pixels (40..=2000); overrides `swipe_up_overview_ratio`.
+    pub swipe_up_overview_distance: Option<i32>,
     /// Show hover tooltips above icons and buttons.
     pub show_tooltips: bool,
     /// Show iPadOS-style running indicator dots/pills under open apps.
@@ -419,6 +426,9 @@ impl Default for Config {
             touch_mode: true,
             touch_min_target: 48,
             long_press_ms: 450,
+            swipe_up_overview: true,
+            swipe_up_overview_ratio: 0.5,
+            swipe_up_overview_distance: None,
             show_tooltips: true,
             show_running_dots: true,
             show_unpinned_running: false,
@@ -642,6 +652,21 @@ impl Config {
                 "long_press_ms must be between 200 and 2000, got {}",
                 self.long_press_ms
             ));
+        }
+        if !self.swipe_up_overview_ratio.is_finite()
+            || !(0.1..=0.95).contains(&self.swipe_up_overview_ratio)
+        {
+            return Err(format!(
+                "swipe_up_overview_ratio must be between 0.1 and 0.95, got {}",
+                self.swipe_up_overview_ratio
+            ));
+        }
+        if let Some(dist) = self.swipe_up_overview_distance {
+            if !(40..=2000).contains(&dist) {
+                return Err(format!(
+                    "swipe_up_overview_distance must be between 40 and 2000, got {dist}"
+                ));
+            }
         }
         if self.animation_duration_ms > 1000 {
             return Err(format!(
@@ -956,6 +981,9 @@ auto_hide_keep_visible_when_empty = true
 touch_mode = true         # larger tap targets, long-press menus, swipe gestures
 touch_min_target = 48     # minimum button size in logical pixels (28..=96)
 long_press_ms = 450       # hold duration to open app menu on touchscreen
+swipe_up_overview = true  # swipe up (hidden or shown) to toggle niri overview
+swipe_up_overview_ratio = 0.5 # fraction of display height (0.1..=0.95; 0.5 = center)
+# swipe_up_overview_distance = 260 # optional explicit logical px override (40..=2000)
 
 # Visibility options
 show_tooltips = true
@@ -1116,6 +1144,11 @@ quit_skip_confirmation = true
         assert!(Config::from_toml_str("touch_min_target = 16").is_err());
         assert!(Config::from_toml_str("max_width = 100").is_err());
         assert!(Config::from_toml_str("long_press_ms = 50").is_err());
+        assert!(Config::from_toml_str("swipe_up_overview_ratio = 0.05").is_err());
+        assert!(Config::from_toml_str("swipe_up_overview_ratio = 1.0").is_err());
+        assert!(Config::from_toml_str("swipe_up_overview_ratio = 0.45").is_ok());
+        assert!(Config::from_toml_str("swipe_up_overview_distance = 10").is_err());
+        assert!(Config::from_toml_str("swipe_up_overview_distance = 240").is_ok());
         assert!(Config::from_toml_str("icon_size = 20\ntouch_min_target = 28").is_ok());
     }
 

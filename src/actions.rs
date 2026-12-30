@@ -2,7 +2,7 @@ use crate::config::{ButtonAction, Config};
 use crate::niri::{
     close_window_payload, focus_column_left_payload, focus_window_payload,
     focus_window_previous_payload, niri_socket_path, quit_payload, send_request, spawn_payload,
-    WindowTracker,
+    toggle_overview_payload, WindowTracker,
 };
 use std::io::Write;
 use std::path::Path;
@@ -60,6 +60,16 @@ pub fn quit_niri(skip_confirmation: bool) {
     };
     if let Err(err) = send_request(&socket, &quit_payload(skip_confirmation)) {
         eprintln!("idock: exit niri failed: {err}");
+    }
+}
+
+pub fn toggle_overview() {
+    let Some(socket) = niri_socket_path() else {
+        eprintln!("idock: cannot toggle overview — NIRI_SOCKET is not set");
+        return;
+    };
+    if let Err(err) = send_request(&socket, &toggle_overview_payload()) {
+        eprintln!("idock: toggle overview failed: {err}");
     }
 }
 

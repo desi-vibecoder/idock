@@ -130,6 +130,9 @@ auto_hide_keep_visible_when_empty = true
 touch_mode = true
 touch_min_target = 48     # 28..=96 px
 long_press_ms = 450       # hold duration for app menu
+swipe_up_overview = true  # swipe up (hidden or shown) to toggle niri overview
+swipe_up_overview_ratio = 0.5 # 0.5 = center of display height (0.1..=0.95)
+# swipe_up_overview_distance = 260 # optional explicit px override (40..=2000)
 ```
 
 On narrow displays (such as phones running OrchardLinux / Arch Linux ARM), `fit_to_screen = true` automatically tightens padding, scales icons and touch targets down, keeps the dock centered with explicit bottom-only anchoring, and enables kinetic horizontal touch scrolling for the pinned app strip if there are many icons.
