@@ -116,6 +116,8 @@ stats_enabled = true          # On-demand stats (tray popup or `idock state` / `
 enable_system_tray = true     # Show background tray apps via org.kde.StatusNotifierWatcher
 stats_interval_ms = 2000      # Live stats refresh while tray popup is open (250..=60000 ms)
 time_interval_ms = 1000       # idock_time refresh while tray popup is open (250..=60000 ms)
+show_date = true              # Show clickable weekday/date pill to the right of the clock
+date_format = "%a %d/%m/%Y"   # strftime format (e.g. "%a %d/%m/%Y", "%A %d/%m/%Y", "%d/%m/%Y")
 
 # ---------------------------------------------------------------------------
 # 7. Right-side button actions (tap & press-and-hold)

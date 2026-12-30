@@ -1,20 +1,25 @@
 use crate::config::Config;
 use crate::system_stats::{self, MagicVars, StatsCollector};
 use crate::tray::{TrayItem, TrayManager, TrayMenuEntry};
+use crate::ui;
+use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    pango, Align, Box as GtkBox, Button, FlowBox, GestureClick, Image, Label, Orientation,
-    Overflow, PolicyType, Popover, PositionType, ProgressBar, ScrolledWindow, SelectionMode,
-    Separator,
+    pango, Align, Application, ApplicationWindow, Box as GtkBox, Button, Calendar, DrawingArea,
+    EventControllerKey, FlowBox, GestureClick, Image, Label, Orientation, Overflow, PolicyType,
+    Popover, PositionType, ScrolledWindow, SelectionMode, Separator,
 };
+use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
+use std::f64::consts::PI;
 use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Clone, Default)]
 pub struct TrayPopup {
     popover: Rc<RefCell<Option<glib::WeakRef<Popover>>>>,
+    calendar_win: Rc<RefCell<Option<glib::WeakRef<ApplicationWindow>>>>,
 }
 
 impl TrayPopup {
@@ -23,13 +28,19 @@ impl TrayPopup {
         if let Some(p) = existing.and_then(|w| w.upgrade()) {
             p.popdown();
         }
+        let cal = self.calendar_win.borrow_mut().take();
+        if let Some(w) = cal.and_then(|w| w.upgrade()) {
+            w.close();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn toggle<FOpen, FClose>(
         &self,
+        app: &Application,
         anchor: &Button,
         config: &Config,
+        target_monitor: Option<&gdk::Monitor>,
         scope_class: &str,
         available_width: Option<i32>,
         stats_collector: Rc<RefCell<StatsCollector>>,
@@ -65,7 +76,7 @@ impl TrayPopup {
         let root = GtkBox::new(Orientation::Vertical, 8);
         root.add_css_class("idock-tray-root");
 
-        // Header: title + live clock + battery/AC badge
+        // Header row 1: title + battery/AC badge
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.add_css_class("idock-tray-header");
         let title = Label::new(Some("System & Tray"));
@@ -74,39 +85,83 @@ impl TrayPopup {
         title.set_hexpand(true);
         header.append(&title);
 
-        let clock_label = Label::new(Some(&system_stats::format_clock_hms(
-            system_stats::current_unix_time(),
-        )));
-        clock_label.add_css_class("idock-tray-clock");
-        header.append(&clock_label);
-
         let bat_badge = Label::new(None);
         bat_badge.add_css_class("idock-tray-badge");
         bat_badge.set_visible(false);
         header.append(&bat_badge);
         root.append(&header);
 
+        // Header row 2: live clock pill + clickable configurable weekday/date pill on the right
+        let now_unix = system_stats::current_unix_time();
+        let time_row = GtkBox::new(Orientation::Horizontal, 6);
+        time_row.add_css_class("idock-tray-time-row");
+
+        let clock_label = Label::new(Some(&system_stats::format_clock_hms(now_unix)));
+        clock_label.add_css_class("idock-tray-clock");
+        time_row.append(&clock_label);
+
+        let date_format = config.date_format.clone();
+        let date_btn = if config.show_date {
+            let lbl = Label::new(Some(&system_stats::format_date_custom(
+                now_unix,
+                &date_format,
+            )));
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+
+            let btn = Button::new();
+            btn.add_css_class("idock-tray-date-btn");
+            btn.set_focusable(false);
+            btn.set_child(Some(&lbl));
+            if config.show_tooltips && !config.touch_mode {
+                btn.set_tooltip_text(Some("Open Calendar"));
+            }
+
+            let app_cal = app.clone();
+            let cal_slot = Rc::clone(&self.calendar_win);
+            let mon_cal = target_monitor.cloned();
+            let scope_cal = scope_class.to_string();
+            let touch_cal = config.touch_mode;
+            let pop_cal = popover.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_cal.upgrade() {
+                    p.popdown();
+                }
+                open_calendar_window(
+                    &app_cal,
+                    &cal_slot,
+                    mon_cal.as_ref(),
+                    &scope_cal,
+                    touch_cal,
+                    system_stats::current_unix_time(),
+                );
+            });
+            time_row.append(&btn);
+            Some(lbl)
+        } else {
+            None
+        };
+        root.append(&time_row);
+
+        let show_tooltips = config.show_tooltips && !config.touch_mode;
         let stats_widgets = if config.stats_enabled {
-            let cards = GtkBox::new(Orientation::Vertical, 6);
-            cards.add_css_class("idock-stack-list");
+            let orb_spacing = if is_compact { 8 } else { 10 };
+            let orb_grid = GtkBox::new(Orientation::Vertical, orb_spacing);
+            orb_grid.add_css_class("idock-stat-orb-grid");
+            orb_grid.set_halign(Align::Center);
 
-            let cpu_card = make_stat_card("CPU");
-            cards.append(&cpu_card.container);
+            let row1 = GtkBox::new(Orientation::Horizontal, orb_spacing);
+            row1.set_halign(Align::Center);
+            let row2 = GtkBox::new(Orientation::Horizontal, orb_spacing);
+            row2.set_halign(Align::Center);
+            row2.set_visible(false);
+            orb_grid.append(&row1);
+            orb_grid.append(&row2);
 
-            let ram_card = make_stat_card("RAM");
-            cards.append(&ram_card.container);
-
-            let disk_card = make_stat_card("Disk");
-            cards.append(&disk_card.container);
-
-            let temp_card = make_stat_card("Temp");
-            temp_card.bar.set_visible(false);
-            temp_card.container.set_visible(false);
-            cards.append(&temp_card.container);
-
-            let net_card = make_stat_card("Net");
-            net_card.bar.set_visible(false);
-            cards.append(&net_card.container);
+            let cpu_orb = make_stat_orb("CPU", is_compact, draw_cpu_icon);
+            let ram_orb = make_stat_orb("RAM", is_compact, draw_ram_icon);
+            let disk_orb = make_stat_orb("Disk", is_compact, draw_disk_icon);
+            let temp_orb = make_stat_orb("Temp", is_compact, draw_temp_icon);
+            let net_orb = make_net_orb(is_compact);
 
             // Collapsible metadata stack exposing idock_config_dir, idock_cmd, idock_executable
             let meta_box = GtkBox::new(Orientation::Vertical, 3);
@@ -134,21 +189,27 @@ impl TrayPopup {
                 });
             });
 
-            root.append(&cards);
+            root.append(&orb_grid);
             root.append(&meta_toggle);
             root.append(&meta_box);
 
-            Some(StatsWidgets {
+            let sw = StatsWidgets {
+                row1,
+                row2,
+                layout_key: Rc::new(Cell::new(None)),
                 bat_badge,
-                cpu_card,
-                ram_card,
-                disk_card,
-                temp_card,
-                net_card,
+                cpu_orb,
+                ram_orb,
+                disk_orb,
+                temp_orb,
+                net_orb,
+                show_tooltips,
                 cfg_dir_lbl,
                 cmd_lbl,
                 exe_lbl,
-            })
+            };
+            relayout_stat_rows(&sw, true, false);
+            Some(sw)
         } else {
             None
         };
@@ -299,16 +360,20 @@ impl TrayPopup {
             });
         }
 
-        // Lightweight 1s clock update matching Eww's EWW_TIME cadence.
+        // Lightweight 1s clock + date update matching Eww's EWW_TIME cadence.
         let alive_time = Rc::clone(&alive);
         let collector_time = Rc::clone(&stats_collector);
         let clock_ref = clock_label.clone();
+        let date_ref = date_btn.clone();
         glib::timeout_add_local(Duration::from_millis(config.time_interval_ms), move || {
             if !alive_time.get() {
                 return glib::ControlFlow::Break;
             }
             let unix = collector_time.borrow_mut().collect_time_only();
             clock_ref.set_text(&system_stats::format_clock_hms(unix));
+            if let Some(ref lbl) = date_ref {
+                lbl.set_text(&system_stats::format_date_custom(unix, &date_format));
+            }
             glib::ControlFlow::Continue
         });
 
@@ -362,60 +427,289 @@ impl TrayPopup {
 }
 
 #[derive(Clone)]
-struct StatCard {
+struct StatOrb {
     container: GtkBox,
     value: Label,
-    detail: Label,
-    bar: ProgressBar,
+}
+
+#[derive(Clone)]
+struct NetOrb {
+    container: GtkBox,
+    down_lbl: Label,
+    up_lbl: Label,
 }
 
 #[derive(Clone)]
 struct StatsWidgets {
+    row1: GtkBox,
+    row2: GtkBox,
+    layout_key: Rc<Cell<Option<(bool, bool)>>>,
     bat_badge: Label,
-    cpu_card: StatCard,
-    ram_card: StatCard,
-    disk_card: StatCard,
-    temp_card: StatCard,
-    net_card: StatCard,
+    cpu_orb: StatOrb,
+    ram_orb: StatOrb,
+    disk_orb: StatOrb,
+    temp_orb: StatOrb,
+    net_orb: NetOrb,
+    show_tooltips: bool,
     cfg_dir_lbl: Label,
     cmd_lbl: Label,
     exe_lbl: Label,
 }
 
-fn make_stat_card(name: &str) -> StatCard {
-    let container = GtkBox::new(Orientation::Vertical, 3);
-    container.add_css_class("idock-stack-card");
+fn make_stat_orb<F>(name: &str, is_compact: bool, draw_icon: F) -> StatOrb
+where
+    F: Fn(&DrawingArea, &gtk4::cairo::Context, i32, i32) + 'static,
+{
+    let container = GtkBox::new(Orientation::Vertical, 0);
+    container.add_css_class("idock-stat-orb");
+    if is_compact {
+        container.add_css_class("compact");
+    }
+    container.set_halign(Align::Center);
+    container.set_valign(Align::Center);
 
-    let top = GtkBox::new(Orientation::Horizontal, 6);
-    let label = Label::new(Some(name));
-    label.add_css_class("idock-stack-label");
-    label.set_halign(Align::Start);
-    label.set_hexpand(true);
+    let inner = GtkBox::new(Orientation::Vertical, 1);
+    inner.set_halign(Align::Center);
+    inner.set_valign(Align::Center);
+    inner.set_vexpand(true);
+
+    let icon_size = if is_compact { 15 } else { 17 };
+    let icon = ui::create_vector_icon(icon_size, draw_icon);
+    icon.add_css_class("idock-stat-orb-icon");
 
     let value = Label::new(Some("—"));
-    value.add_css_class("idock-stack-value");
-    value.set_halign(Align::End);
-    top.append(&label);
-    top.append(&value);
+    value.add_css_class("idock-stat-orb-val");
+    value.set_halign(Align::Center);
 
-    let detail = Label::new(None);
-    detail.add_css_class("idock-stack-detail");
-    detail.set_halign(Align::Start);
-    detail.set_ellipsize(pango::EllipsizeMode::End);
+    let lbl = Label::new(Some(name));
+    lbl.add_css_class("idock-stat-orb-name");
+    lbl.set_halign(Align::Center);
 
-    let bar = ProgressBar::new();
-    bar.add_css_class("idock-stack-bar");
+    inner.append(&icon);
+    inner.append(&value);
+    inner.append(&lbl);
+    container.append(&inner);
 
-    container.append(&top);
-    container.append(&bar);
-    container.append(&detail);
+    StatOrb { container, value }
+}
 
-    StatCard {
-        container,
-        value,
-        detail,
-        bar,
+fn make_net_orb(is_compact: bool) -> NetOrb {
+    let container = GtkBox::new(Orientation::Vertical, 0);
+    container.add_css_class("idock-stat-orb");
+    container.add_css_class("idock-net-orb");
+    if is_compact {
+        container.add_css_class("compact");
     }
+    container.set_halign(Align::Center);
+    container.set_valign(Align::Center);
+
+    let inner = GtkBox::new(Orientation::Vertical, 1);
+    inner.set_halign(Align::Center);
+    inner.set_valign(Align::Center);
+    inner.set_vexpand(true);
+
+    let down_lbl = Label::new(Some("↓ 0B"));
+    down_lbl.add_css_class("idock-net-orb-val");
+    down_lbl.set_halign(Align::Center);
+
+    let up_lbl = Label::new(Some("↑ 0B"));
+    up_lbl.add_css_class("idock-net-orb-val");
+    up_lbl.set_halign(Align::Center);
+
+    let lbl = Label::new(Some("NET"));
+    lbl.add_css_class("idock-stat-orb-name");
+    lbl.set_halign(Align::Center);
+
+    inner.append(&down_lbl);
+    inner.append(&up_lbl);
+    inner.append(&lbl);
+    container.append(&inner);
+
+    NetOrb {
+        container,
+        down_lbl,
+        up_lbl,
+    }
+}
+
+fn relayout_stat_rows(sw: &StatsWidgets, has_disk: bool, has_temp: bool) {
+    let key = (has_disk, has_temp);
+    if sw.layout_key.get() == Some(key) {
+        return;
+    }
+    sw.layout_key.set(Some(key));
+
+    // Detach before re-adding so row transitions never drop or duplicate widgets.
+    clear_box(&sw.row1);
+    clear_box(&sw.row2);
+
+    let mut visible: Vec<GtkBox> = vec![sw.cpu_orb.container.clone(), sw.ram_orb.container.clone()];
+    if has_disk {
+        visible.push(sw.disk_orb.container.clone());
+    }
+    if has_temp {
+        visible.push(sw.temp_orb.container.clone());
+    }
+    visible.push(sw.net_orb.container.clone());
+
+    if visible.len() <= 4 {
+        for orb in &visible {
+            sw.row1.append(orb);
+        }
+        sw.row2.set_visible(false);
+    } else {
+        for orb in &visible[..3] {
+            sw.row1.append(orb);
+        }
+        for orb in &visible[3..] {
+            sw.row2.append(orb);
+        }
+        sw.row2.set_visible(true);
+    }
+}
+
+fn format_percent_compact(val: f64) -> String {
+    let clamped = val.clamp(0.0, 100.0);
+    if clamped > 0.0 && clamped < 10.0 {
+        format!("{clamped:.1}%")
+    } else {
+        format!("{clamped:.0}%")
+    }
+}
+
+fn set_orb_tooltip(widget: &GtkBox, enabled: bool, text: &str) {
+    if enabled {
+        widget.set_tooltip_text(Some(text));
+    } else {
+        widget.set_has_tooltip(false);
+    }
+}
+
+fn draw_cpu_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let s = w.min(h);
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_width((s * 0.09).clamp(1.2, 1.8));
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+
+    let pad = s * 0.25;
+    let body = s - pad * 2.0;
+    cr.rectangle(pad, pad, body, body);
+    let _ = cr.stroke();
+
+    let inner_pad = s * 0.39;
+    let inner = s - inner_pad * 2.0;
+    cr.rectangle(inner_pad, inner_pad, inner, inner);
+    let _ = cr.fill();
+
+    for offset in [0.36, 0.64] {
+        let p = s * offset;
+        // Top & bottom pins
+        cr.move_to(p, s * 0.11);
+        cr.line_to(p, pad);
+        cr.move_to(p, s - pad);
+        cr.line_to(p, s * 0.89);
+        // Left & right pins
+        cr.move_to(s * 0.11, p);
+        cr.line_to(pad, p);
+        cr.move_to(s - pad, p);
+        cr.line_to(s * 0.89, p);
+    }
+    let _ = cr.stroke();
+}
+
+fn draw_ram_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let s = w.min(h);
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_width((s * 0.09).clamp(1.2, 1.8));
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+
+    cr.rectangle(s * 0.12, s * 0.28, s * 0.76, s * 0.38);
+    let _ = cr.stroke();
+
+    for x in [0.24, 0.44, 0.64] {
+        cr.rectangle(s * x, s * 0.38, s * 0.12, s * 0.18);
+    }
+    let _ = cr.fill();
+
+    for x in [0.22, 0.38, 0.54, 0.70] {
+        cr.move_to(s * x, s * 0.66);
+        cr.line_to(s * x, s * 0.79);
+    }
+    let _ = cr.stroke();
+}
+
+fn draw_disk_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let s = w.min(h);
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_width((s * 0.09).clamp(1.2, 1.8));
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+
+    cr.rectangle(s * 0.18, s * 0.18, s * 0.64, s * 0.64);
+    let _ = cr.stroke();
+
+    cr.arc(s * 0.50, s * 0.45, s * 0.17, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+
+    cr.arc(s * 0.50, s * 0.45, s * 0.045, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.move_to(s * 0.30, s * 0.71);
+    cr.line_to(s * 0.70, s * 0.71);
+    let _ = cr.stroke();
+}
+
+fn draw_temp_icon(area: &DrawingArea, cr: &gtk4::cairo::Context, width: i32, height: i32) {
+    let fg = area.color();
+    let w = width as f64;
+    let h = height as f64;
+    let s = w.min(h);
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_width((s * 0.09).clamp(1.2, 1.8));
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+
+    let cx = s * 0.50;
+    cr.move_to(cx - s * 0.10, s * 0.60);
+    cr.line_to(cx - s * 0.10, s * 0.22);
+    cr.arc(cx, s * 0.22, s * 0.10, PI, 2.0 * PI);
+    cr.line_to(cx + s * 0.10, s * 0.60);
+    let _ = cr.stroke();
+
+    cr.arc(cx, s * 0.71, s * 0.16, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.move_to(cx, s * 0.36);
+    cr.line_to(cx, s * 0.64);
+    let _ = cr.stroke();
 }
 
 fn make_meta_label(key: &str) -> Label {
@@ -436,28 +730,26 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
     } else {
         0
     };
-    sw.cpu_card
+    sw.cpu_orb
         .value
-        .set_text(&format!("{:.1}%", vars.idock_cpu.avg));
-    sw.cpu_card
-        .bar
-        .set_fraction((vars.idock_cpu.avg / 100.0).clamp(0.0, 1.0));
-    let freq_part = if avg_freq > 0 {
-        format!("{core_count} cores · {avg_freq} MHz")
+        .set_text(&format_percent_compact(vars.idock_cpu.avg));
+    let cpu_tip = if avg_freq > 0 {
+        format!(
+            "CPU {:.1}% · {core_count} cores · {avg_freq} MHz",
+            vars.idock_cpu.avg
+        )
     } else {
-        format!("{core_count} cores")
+        format!("CPU {:.1}% · {core_count} cores", vars.idock_cpu.avg)
     };
-    sw.cpu_card.detail.set_text(&freq_part);
+    set_orb_tooltip(&sw.cpu_orb.container, sw.show_tooltips, &cpu_tip);
 
     // RAM
-    sw.ram_card
+    sw.ram_orb
         .value
-        .set_text(&format!("{:.1}%", vars.idock_ram.used_mem_perc));
-    sw.ram_card
-        .bar
-        .set_fraction((vars.idock_ram.used_mem_perc / 100.0).clamp(0.0, 1.0));
-    let mut ram_detail = format!(
-        "{} / {}",
+        .set_text(&format_percent_compact(vars.idock_ram.used_mem_perc));
+    let mut ram_tip = format!(
+        "RAM {:.1}% · {} / {}",
+        vars.idock_ram.used_mem_perc,
         system_stats::format_bytes_short(vars.idock_ram.used_mem),
         system_stats::format_bytes_short(vars.idock_ram.total_mem)
     );
@@ -466,39 +758,36 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
             .idock_ram
             .total_swap
             .saturating_sub(vars.idock_ram.free_swap);
-        ram_detail.push_str(&format!(
+        ram_tip.push_str(&format!(
             " · swap {}",
             system_stats::format_bytes_short(swap_used)
         ));
     }
-    sw.ram_card.detail.set_text(&ram_detail);
+    set_orb_tooltip(&sw.ram_orb.container, sw.show_tooltips, &ram_tip);
 
     // Disk (prefer "/", otherwise first mount)
-    if let Some((mount, disk)) = vars
+    let disk_opt = vars
         .idock_disk
         .get_key_value("/")
-        .or_else(|| vars.idock_disk.iter().next())
-    {
-        sw.disk_card.container.set_visible(true);
-        sw.disk_card
+        .or_else(|| vars.idock_disk.iter().next());
+    let has_disk = disk_opt.is_some();
+    if let Some((mount, disk)) = disk_opt {
+        sw.disk_orb
             .value
-            .set_text(&format!("{:.1}%", disk.used_perc));
-        sw.disk_card
-            .bar
-            .set_fraction((disk.used_perc / 100.0).clamp(0.0, 1.0));
+            .set_text(&format_percent_compact(disk.used_perc));
         let extra = vars.idock_disk.len().saturating_sub(1);
         let extra_suffix = if extra > 0 {
             format!(" (+{extra} more)")
         } else {
             String::new()
         };
-        sw.disk_card.detail.set_text(&format!(
-            "{mount} · {} / {}{extra_suffix}",
+        let disk_tip = format!(
+            "Disk {:.1}% · {mount} · {} / {}{extra_suffix}",
+            disk.used_perc,
             system_stats::format_bytes_short(disk.used),
             system_stats::format_bytes_short(disk.total)
-        ));
-    } else {
-        sw.disk_card.container.set_visible(false);
+        );
+        set_orb_tooltip(&sw.disk_orb.container, sw.show_tooltips, &disk_tip);
     }
 
     // Battery badge
@@ -516,18 +805,20 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
     }
 
     // Temps (show hottest sensor + count)
-    if let Some((sensor, temp)) = vars.idock_temps.iter().max_by(|a, b| a.1.total_cmp(b.1)) {
-        sw.temp_card.container.set_visible(true);
-        sw.temp_card.value.set_text(&format!("{temp:.1} °C"));
+    let temp_opt = vars.idock_temps.iter().max_by(|a, b| a.1.total_cmp(b.1));
+    let has_temp = temp_opt.is_some();
+    if let Some((sensor, temp)) = temp_opt {
+        sw.temp_orb.value.set_text(&format!("{temp:.0}°"));
         let count = vars.idock_temps.len();
-        sw.temp_card.detail.set_text(&if count > 1 {
-            format!("{sensor} ({count} sensors)")
+        let temp_tip = if count > 1 {
+            format!("Temp {temp:.1} °C · {sensor} ({count} sensors)")
         } else {
-            sensor.clone()
-        });
-    } else {
-        sw.temp_card.container.set_visible(false);
+            format!("Temp {temp:.1} °C · {sensor}")
+        };
+        set_orb_tooltip(&sw.temp_orb.container, sw.show_tooltips, &temp_tip);
     }
+
+    relayout_stat_rows(sw, has_disk, has_temp);
 
     // Net (sum non-loopback rates)
     let mut down_sum = 0u64;
@@ -545,16 +836,24 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
     }
     let down_rate = (down_sum as f64 / interval_secs).round() as u64;
     let up_rate = (up_sum as f64 / interval_secs).round() as u64;
-    sw.net_card.value.set_text(&format!(
-        "↓ {}/s  ↑ {}/s",
-        system_stats::format_bytes_short(down_rate),
-        system_stats::format_bytes_short(up_rate)
+    sw.net_orb.down_lbl.set_text(&format!(
+        "↓ {}",
+        system_stats::format_rate_compact(down_rate)
     ));
-    sw.net_card.detail.set_text(&if ifaces.is_empty() {
+    sw.net_orb
+        .up_lbl
+        .set_text(&format!("↑ {}", system_stats::format_rate_compact(up_rate)));
+    let iface_str = if ifaces.is_empty() {
         "idle".to_string()
     } else {
         ifaces.join(", ")
-    });
+    };
+    let net_tip = format!(
+        "↓ {}/s  ↑ {}/s · {iface_str}",
+        system_stats::format_bytes_short(down_rate),
+        system_stats::format_bytes_short(up_rate)
+    );
+    set_orb_tooltip(&sw.net_orb.container, sw.show_tooltips, &net_tip);
 
     // Metadata paths
     sw.cfg_dir_lbl
@@ -563,6 +862,112 @@ fn update_stats_widgets(sw: &StatsWidgets, vars: &MagicVars, interval_secs: f64)
         .set_text(&format!("idock_cmd: {}", vars.idock_cmd));
     sw.exe_lbl
         .set_text(&format!("idock_executable: {}", vars.idock_executable));
+}
+
+fn open_calendar_window(
+    app: &Application,
+    slot: &Rc<RefCell<Option<glib::WeakRef<ApplicationWindow>>>>,
+    target_monitor: Option<&gdk::Monitor>,
+    scope_class: &str,
+    touch_mode: bool,
+    unix_secs: u64,
+) {
+    let existing = slot.borrow_mut().take();
+    if let Some(w) = existing.and_then(|wr| wr.upgrade()) {
+        w.close();
+    }
+
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .title("idock Calendar")
+        .decorated(false)
+        .resizable(false)
+        .build();
+    win.add_css_class("idock-calendar-window");
+    win.add_css_class(scope_class);
+
+    let is_wayland = gdk::Display::default()
+        .map(|d| d.backend().is_wayland())
+        .unwrap_or(false);
+    if is_wayland && gtk4_layer_shell::is_supported() {
+        win.init_layer_shell();
+        win.set_namespace(Some("idock-calendar"));
+        win.set_layer(Layer::Overlay);
+        win.set_keyboard_mode(KeyboardMode::OnDemand);
+        if let Some(mon) = target_monitor {
+            win.set_monitor(Some(mon));
+        }
+    }
+
+    let card = GtkBox::new(Orientation::Vertical, 10);
+    card.add_css_class("idock-calendar-card");
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let title = Label::new(Some("Calendar"));
+    title.add_css_class("idock-tray-title");
+    title.set_halign(Align::Start);
+    title.set_hexpand(true);
+    header.append(&title);
+
+    let cal = Calendar::new();
+    cal.add_css_class("idock-calendar");
+    cal.set_show_heading(true);
+    cal.set_show_day_names(true);
+    cal.set_show_week_numbers(false);
+    if let Ok(dt) = glib::DateTime::from_unix_local(unix_secs as i64) {
+        cal.select_day(&dt);
+    }
+
+    let today_btn = Button::with_label("Today");
+    today_btn.add_css_class("idock-calendar-today-btn");
+    today_btn.set_focusable(!touch_mode);
+    let cal_today = cal.clone();
+    today_btn.connect_clicked(move |_| {
+        if let Ok(now) = glib::DateTime::now_local() {
+            cal_today.select_day(&now);
+        }
+    });
+    header.append(&today_btn);
+
+    let close_btn = Button::new();
+    close_btn.add_css_class("idock-calendar-close-btn");
+    close_btn.add_css_class("circular");
+    close_btn.set_focusable(!touch_mode);
+    close_btn.set_child(Some(&ui::create_vector_icon(14, ui::draw_close_icon)));
+    let win_close = win.downgrade();
+    close_btn.connect_clicked(move |_| {
+        if let Some(w) = win_close.upgrade() {
+            w.close();
+        }
+    });
+    header.append(&close_btn);
+
+    card.append(&header);
+    card.append(&cal);
+    win.set_child(Some(&card));
+
+    let keys = EventControllerKey::new();
+    let win_esc = win.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            if let Some(w) = win_esc.upgrade() {
+                w.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win.add_controller(keys);
+
+    let slot_destroy = Rc::clone(slot);
+    win.connect_destroy(move |_| {
+        if let Ok(mut guard) = slot_destroy.try_borrow_mut() {
+            guard.take();
+        }
+    });
+
+    *slot.borrow_mut() = Some(win.downgrade());
+    win.present();
 }
 
 struct MenuNav {

@@ -1297,6 +1297,7 @@ fn spawn_dock_instance(
             update_attention();
             tray_manager.add_listener(update_attention);
 
+            let app_tray = app.clone();
             let popup_ref = tray_popup.clone();
             let state_ref = Rc::clone(&state);
             let hide_ref = Rc::clone(&auto_hide);
@@ -1307,19 +1308,22 @@ fn spawn_dock_instance(
                 let Some(anchor) = btn_weak.upgrade() else {
                     return;
                 };
-                let (cfg, scope, avail) = {
+                let (cfg, scope, target_mon, avail) = {
                     let st = state_ref.borrow();
                     (
                         st.config.clone(),
                         st.scope_class.clone(),
+                        st.target_monitor.clone(),
                         resolve_available_width(&st.config, st.target_monitor.as_ref()),
                     )
                 };
                 let hide_open = Rc::clone(&hide_ref);
                 let hide_close = Rc::clone(&hide_ref);
                 popup_ref.toggle(
+                    &app_tray,
                     &anchor,
                     &cfg,
+                    target_mon.as_ref(),
                     &scope,
                     avail,
                     Rc::clone(&collector_ref),

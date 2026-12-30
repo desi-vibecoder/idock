@@ -1177,6 +1177,10 @@ popover.idock-tray-popover.{scope} > contents {{
     text-shadow: {action_shadow};
 }}
 
+.{scope} .idock-tray-time-row {{
+    margin-top: -2px;
+}}
+
 .{scope} .idock-tray-clock {{
     font-size: 11px;
     font-weight: 600;
@@ -1184,8 +1188,32 @@ popover.idock-tray-popover.{scope} > contents {{
     background-image: {cc_glass_gradient};
     border: 1px solid {pill_border_right};
     border-radius: 999px;
-    padding: 2px 9px;
+    padding: 3px 10px;
     box-shadow: {cc_glass_shadow};
+}}
+
+.{scope} button.idock-tray-date-btn {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {popover_fg};
+    background-color: transparent;
+    background-image: {cc_glass_gradient};
+    border: 1px solid {pill_border_right};
+    border-radius: 999px;
+    padding: 3px 10px;
+    min-height: 0;
+    box-shadow: {cc_glass_shadow};
+    outline: none;
+    text-shadow: {action_shadow};
+    transition: transform {dur}ms cubic-bezier(0.22, 1, 0.36, 1);
+}}
+
+.{scope} button.idock-tray-date-btn:hover {{
+    background-color: transparent;
+    background-image: {cc_glass_gradient};
+    border-color: {pill_border_top};
+    box-shadow: {cc_glass_shadow};
+    transform: translateY(-1px) scale(1.03);
 }}
 
 .{scope} .idock-tray-badge {{
@@ -1197,6 +1225,59 @@ popover.idock-tray-popover.{scope} > contents {{
     border: 1px solid {pill_border_right};
     color: {popover_fg};
     box-shadow: {cc_glass_shadow};
+}}
+
+.{scope} .idock-stat-orb-grid {{
+    padding: 4px 0 2px 0;
+}}
+
+.{scope} .idock-stat-orb {{
+    min-width: 70px;
+    min-height: 70px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    background-color: {card_bg};
+    background-image: {glass_gradient};
+    background-clip: padding-box;
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    box-shadow: {glass_shadow};
+    color: {popover_fg};
+}}
+
+.{scope} .idock-stat-orb.compact {{
+    min-width: 62px;
+    min-height: 62px;
+}}
+
+.{scope} .idock-stat-orb-icon {{
+    color: {popover_fg};
+}}
+
+.{scope} .idock-stat-orb-val {{
+    font-size: 12px;
+    font-weight: 700;
+    color: {popover_fg};
+    text-shadow: {action_shadow};
+}}
+
+.{scope} .idock-net-orb-val {{
+    font-size: 10px;
+    font-weight: 700;
+    color: {popover_fg};
+    text-shadow: {action_shadow};
+}}
+
+.{scope} .idock-stat-orb-name {{
+    font-size: 9px;
+    font-weight: 600;
+    color: {disabled_fg};
+    text-shadow: {action_shadow};
 }}
 
 .{scope} .idock-stack-card {{
@@ -1213,45 +1294,139 @@ popover.idock-tray-popover.{scope} > contents {{
     box-shadow: {orb_shadow};
 }}
 
-.{scope} .idock-stack-label {{
-    font-size: 11px;
-    font-weight: 700;
-    color: {disabled_fg};
-    text-shadow: {action_shadow};
-}}
-
-.{scope} .idock-stack-value {{
-    font-size: 12px;
-    font-weight: 700;
-    color: {popover_fg};
-    text-shadow: {action_shadow};
-}}
-
 .{scope} .idock-stack-detail {{
     font-size: 10px;
     color: {disabled_fg};
 }}
 
-.{scope} progressbar.idock-stack-bar trough {{
-    min-height: 7px;
+window.idock-calendar-window.{scope},
+window.idock-calendar-window.background.{scope},
+window.idock-calendar-window.csd.{scope} {{
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
+}}
+
+.{scope} .idock-calendar-card {{
+    background-color: {popover_bg};
+    background-image: {glass_gradient};
+    background-clip: padding-box;
+    color: {popover_fg};
+    border-style: solid;
+    border-width: 1px;
+    border-top-color: {pill_border_top};
+    border-left-color: {pill_border_left};
+    border-right-color: {pill_border_right};
+    border-bottom-color: {pill_border_bottom};
+    border-radius: 26px;
+    padding: 14px;
+    box-shadow: {glass_shadow};
+}}
+
+.{scope} button.idock-calendar-today-btn {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {popover_fg};
+    background-color: transparent;
+    background-image: {cc_glass_gradient};
+    border: 1px solid {pill_border_right};
+    border-radius: 999px;
+    padding: 3px 10px;
+    min-height: 0;
+    box-shadow: {cc_glass_shadow};
+    outline: none;
+}}
+
+.{scope} button.idock-calendar-today-btn:hover {{
+    border-color: {pill_border_top};
+}}
+
+.{scope} button.idock-calendar-close-btn {{
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
     border-radius: 999px;
     background-color: transparent;
     background-image: {orb_gradient};
+    background-clip: padding-box;
     border-style: solid;
     border-width: 1px;
     border-top-color: {orb_border_top};
     border-left-color: {orb_border_left};
     border-right-color: {orb_border_right};
     border-bottom-color: {orb_border_bottom};
+    color: {popover_fg};
     box-shadow: {orb_shadow};
+    outline: none;
 }}
 
-.{scope} progressbar.idock-stack-bar progress {{
-    min-height: 7px;
-    border-radius: 999px;
-    background-image: {pearl_gradient};
-    box-shadow: {pearl_shadow};
+.{scope} calendar.idock-calendar {{
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
     border: none;
+    box-shadow: none;
+    color: {popover_fg};
+    font-family: "MesloLGLDZ Nerd Font Regular", "MesloLGLDZ Nerd Font", monospace;
+    font-size: 12px;
+}}
+
+.{scope} calendar.idock-calendar > header {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    border-bottom: 1px solid {divider};
+    padding-bottom: 6px;
+    margin-bottom: 4px;
+    color: {popover_fg};
+}}
+
+.{scope} calendar.idock-calendar > header > button {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: {popover_fg};
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+}}
+
+.{scope} calendar.idock-calendar > header > button:hover {{
+    background-color: {item_hover};
+}}
+
+.{scope} calendar.idock-calendar > grid > label.day-name {{
+    color: {disabled_fg};
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+.{scope} calendar.idock-calendar > grid > label.day-number {{
+    border-radius: 999px;
+    padding: 4px;
+    color: {popover_fg};
+}}
+
+.{scope} calendar.idock-calendar > grid > label.day-number.other-month {{
+    color: {disabled_fg};
+    opacity: 0.45;
+}}
+
+.{scope} calendar.idock-calendar > grid > label.day-number.today {{
+    border: 1px solid {pill_border_top};
+}}
+
+.{scope} calendar.idock-calendar > grid > label.day-number:selected {{
+    background-image: {pearl_gradient};
+    color: {pearl_fg};
+    font-weight: 700;
+    box-shadow: {pearl_shadow};
 }}
 
 .{scope} button.idock-tray-meta-toggle {{
@@ -1477,6 +1652,7 @@ popover.idock-tray-popover.{scope} > contents {{
         cc_glass_shadow = palette.cc_glass_shadow,
         pearl_gradient = palette.pearl_gradient,
         pearl_shadow = palette.pearl_shadow,
+        pearl_fg = if is_dark { "#1f1e25" } else { "#ffffff" },
         radius = layout.corner_radius,
         py = layout.padding_y,
         px = layout.padding_x,
@@ -1579,7 +1755,10 @@ mod tests {
         assert!(dark.contains("linear-gradient(135deg,"));
         assert!(dark.contains("border-top-color:"));
         assert!(dark.contains("MesloLGLDZ Nerd Font Regular"));
-        assert!(dark.contains("progressbar.idock-stack-bar progress"));
+        assert!(dark.contains(".idock-mon-0 .idock-stat-orb"));
+        assert!(dark.contains(".idock-mon-0 button.idock-tray-date-btn"));
+        assert!(dark.contains(".idock-mon-0 calendar.idock-calendar"));
+        assert!(!dark.contains("progressbar.idock-stack-bar"));
         assert!(dark.contains("#ff6961"));
         assert!(light.contains(".idock-mon-1 .idock-pill"));
         assert!(light.contains("rgba(244, 246, 255,"));

@@ -221,6 +221,10 @@ pub struct Config {
     pub stats_interval_ms: u64,
     /// Refresh interval in ms for `idock_time` while the tray popup is open (250..=60000).
     pub time_interval_ms: u64,
+    /// Show the clickable weekday/date pill to the right of the live clock in System & Tray.
+    pub show_date: bool,
+    /// strftime format string for the date pill (default `"%a %d/%m/%Y"`, e.g. `"Wed 30/12/2026"`).
+    pub date_format: String,
     /// Show the Back button on the right side of the dock.
     pub show_back_button: bool,
     /// Show the Close Active Window button on the right side of the dock.
@@ -424,6 +428,8 @@ impl Default for Config {
             enable_system_tray: true,
             stats_interval_ms: 2000,
             time_interval_ms: 1000,
+            show_date: true,
+            date_format: crate::system_stats::DEFAULT_DATE_FORMAT.to_string(),
             show_back_button: true,
             show_close_button: true,
             back_action: ButtonAction::FocusPrevious,
@@ -654,6 +660,9 @@ impl Config {
                 "time_interval_ms must be between 250 and 60000, got {}",
                 self.time_interval_ms
             ));
+        }
+        if self.date_format.trim().is_empty() {
+            return Err("date_format must not be empty".to_string());
         }
         for (action_name, action, cmd_name, cmd) in [
             (
@@ -963,6 +972,8 @@ stats_enabled = true      # polled on demand when tray popup is open or via `ido
 enable_system_tray = true # StatusNotifierItem (SNI) background apps inside the tray popup
 stats_interval_ms = 2000  # live stats refresh while tray popup is open (250..=60000)
 time_interval_ms = 1000   # idock_time refresh while tray popup is open (250..=60000)
+show_date = true           # show clickable weekday/date pill right of the clock
+date_format = "%a %d/%m/%Y" # strftime format (e.g. "%a %d/%m/%Y", "%A %d/%m/%Y", "%d/%m/%Y")
 
 # Right-side button actions (usable for back_action, back_hold_action, close_action, close_hold_action):
 # - "none"           : disabled
@@ -1098,6 +1109,8 @@ quit_skip_confirmation = true
         assert!(Config::from_toml_str("auto_hide_handle_color = \"not-a-color\"").is_err());
         assert!(Config::from_toml_str("auto_hide_handle_color = \"#12345\"").is_err());
         assert!(Config::from_toml_str("auto_hide_handle_color = \"#ff6961cc\"").is_ok());
+        assert!(Config::from_toml_str("date_format = \"   \"").is_err());
+        assert!(Config::from_toml_str("date_format = \"%A %d/%m/%Y\"").is_ok());
         assert!(Config::from_toml_str("opacity = 1.5").is_err());
         assert!(Config::from_toml_str("auto_hide_trigger_height = 2").is_err());
         assert!(Config::from_toml_str("touch_min_target = 16").is_err());

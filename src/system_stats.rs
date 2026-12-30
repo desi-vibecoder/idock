@@ -770,6 +770,38 @@ pub fn format_bytes_short(bytes: u64) -> String {
     }
 }
 
+pub fn format_rate_compact(bytes_per_sec: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+
+    let b = bytes_per_sec as f64;
+    if b >= TIB {
+        if b >= TIB * 10.0 {
+            format!("{:.0}T", b / TIB)
+        } else {
+            format!("{:.1}T", b / TIB)
+        }
+    } else if b >= GIB {
+        if b >= GIB * 10.0 {
+            format!("{:.0}G", b / GIB)
+        } else {
+            format!("{:.1}G", b / GIB)
+        }
+    } else if b >= MIB {
+        if b >= MIB * 10.0 {
+            format!("{:.0}M", b / MIB)
+        } else {
+            format!("{:.1}M", b / MIB)
+        }
+    } else if b >= KIB {
+        format!("{:.0}K", b / KIB)
+    } else {
+        format!("{bytes_per_sec}B")
+    }
+}
+
 pub fn format_clock_hms(unix_secs: u64) -> String {
     glib::DateTime::from_unix_local(unix_secs as i64)
         .and_then(|dt| dt.format("%H:%M:%S"))
@@ -783,6 +815,24 @@ pub fn format_clock_hms(unix_secs: u64) -> String {
                 secs % 60
             )
         })
+}
+
+pub const DEFAULT_DATE_FORMAT: &str = "%a %d/%m/%Y";
+
+pub fn format_date_custom(unix_secs: u64, fmt: &str) -> String {
+    let trimmed = fmt.trim();
+    let effective = if trimmed.is_empty() {
+        DEFAULT_DATE_FORMAT
+    } else {
+        trimmed
+    };
+    let Some(dt) = glib::DateTime::from_unix_local(unix_secs as i64).ok() else {
+        return String::new();
+    };
+    dt.format(effective)
+        .or_else(|_| dt.format(DEFAULT_DATE_FORMAT))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 use gtk4::glib;
@@ -912,5 +962,24 @@ tmpfs /tmp tmpfs rw 0 0
             assert!(vars.get_value(name).is_ok(), "get_value failed for {name}");
         }
         assert!(vars.get_value("EWW_CPU").is_err());
+    }
+
+    #[test]
+    fn formats_compact_rates() {
+        assert_eq!(format_rate_compact(0), "0B");
+        assert_eq!(format_rate_compact(512), "512B");
+        assert_eq!(format_rate_compact(12 * 1024), "12K");
+        assert_eq!(format_rate_compact(1_572_864), "1.5M");
+        assert_eq!(format_rate_compact(24 * 1024 * 1024), "24M");
+        assert_eq!(format_rate_compact(2 * 1024 * 1024 * 1024), "2.0G");
+    }
+
+    #[test]
+    fn formats_custom_date_string() {
+        let formatted = format_date_custom(1_760_000_000, "%d/%m/%Y");
+        assert!(formatted.contains('/'), "unexpected date: {formatted}");
+        assert_eq!(formatted.len(), 10);
+        let fallback = format_date_custom(1_760_000_000, "   ");
+        assert!(fallback.contains('/'), "unexpected fallback: {fallback}");
     }
 }
